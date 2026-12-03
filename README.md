@@ -5,7 +5,7 @@ Static React app (GitHub Pages) + Supabase free tier (Postgres, Auth, Row-Level 
 
 **Candidates** sign in with their email and a password you issue. They answer 13 questions, each with a suitable editor: rich text, a SQL/PySpark code editor with syntax highlighting, or an Excalidraw canvas for the ERD and star-schema questions. Answers autosave. Candidates can *Save & exit* and resume later, and only **active** time is recorded.
 
-**Admins** create candidates, issue or rotate passwords, set access expiry, and review submissions. Each review shows the candidate's answer next to the model answer, a keyword auto-score you can override, and comments. Admins can export a **Word report** per candidate and a summary (Word or CSV) across all candidates.
+**Admins** create candidates, issue or rotate passwords, open access now or at a scheduled time, set access expiry, and review submissions. Each review shows the candidate's answer next to the model answer, a keyword auto-score you can override, and comments. Admins can export a **Word report** per candidate and a summary (Word or CSV) across all candidates.
 
 ---
 
@@ -38,6 +38,7 @@ Keep a backup of `private/` somewhere safe, such as OneDrive. Another option is 
    5. `supabase/migrations/003_start_on_first_answer.sql` (the server also stamps the start time on the first saved answer, so **Elapsed** stays reliable for candidates who skip the timer; needed for that figure to be trustworthy)
    6. `supabase/migrations/004_server_updated_at.sql` (server stamps `answers.updated_at`; **apply this before deploying the frontend that stops sending it**, otherwise edits to an existing answer keep their old timestamp)
    7. `supabase/migrations/005_answer_total_cap.sql` (caps one candidate's total stored answers at 15 MB, so 20 candidates stay near 300 MB of the 500 MB free database; safe to apply while candidates are working, as it never blocks edits that do not grow an answer)
+   8. `supabase/migrations/006_scheduled_start.sql` (optional scheduled start time, enforced by the database; **apply it, then redeploy the `admin-candidates` function, before deploying the frontend**. If you ever re-run `001_init.sql`, re-run this one afterwards)
 
    To check that the limits are active, run `select conname from pg_constraint where conrelid = 'public.answers'::regclass;`. The result should include `answers_size_limits` and `answers_diagram_png_format`.
 4. **Storage → `assessment-data` bucket** (created by the migration) → upload `private/wellnesstrack_sample_data.zip`.
@@ -95,15 +96,21 @@ npm test                     # marking unit tests (+ answer-key checks when priv
 ## Day-to-day use
 
 1. Sign in at the portal URL with your admin account. You'll land on **Candidates**.
-2. **+ Add candidate** → enter the email, name and access expiry (defaults to 3 days). A password is generated and shown **once**, along with a ready-to-paste **invitation email**.
-3. To rotate a candidate's password, or to give them a password again after their access expired, click **New password**. The old password stops working for new sign-ins, and if access had expired it's extended by 3 days. It does **not** re-enable a disabled candidate (click **Enable** for that) and does not sign out someone who is already signed in.
-   **Disable** blocks a candidate immediately, even if they are signed in. Click the expiry date to change it.
+2. **+ Add candidate** → enter the email and name, then choose:
+   - **Start now** (default): access opens immediately.
+   - **Schedule a start time**: the candidate can sign in, but sees only a waiting screen until then; the database refuses them the questions and sample data. The page unlocks by itself at the agreed time.
+
+   Set the access expiry (defaults to 3 days from now, or from the scheduled start). A password is generated and shown **once**, along with a ready-to-paste **invitation email** that states the start time if there is one. The portal does not send email: copy it now and send it when you like (your mail client's *Schedule send* works well).
+
+   Each row has one button (**View** or **Mark & export**); every other action is in its **⋯** menu.
+3. To rotate a candidate's password, or to give them a password again after their access expired, choose **⋯ → New password**. The old password stops working for new sign-ins, and if access had expired it's extended by 3 days. It does **not** re-enable a disabled candidate (choose **Enable** for that) and does not sign out someone who is already signed in.
+   **Disable** blocks a candidate immediately, even if they are signed in (it asks you to confirm). **Edit access**, or a click on the date, changes the start time and expiry. An email you already sent keeps its old dates.
 4. When a candidate submits, click **Mark & export**:
    - Auto-scores come from the keyword rubric. Each check shows ✓ or ✗.
    - To override a score, type a final score. Leave it blank to keep the auto score. Add comments for colleagues.
    - Click **Export to Word**. You can choose to include the keyword checks and the model answers. The report includes diagrams as images and code in a monospace font.
 5. **Summary CSV / Summary Word** list candidates in the same order, with a subtotal per section and the **Elapsed** time. Only candidates who have **submitted** are ranked, best total first; tied totals share a rank. Candidates who are still in progress (their score reflects partial answers) or have no scores follow without a rank. Scores are only stored once a candidate has been auto-scored, which happens when you open their review page. Click **Auto-score submitted** first to score everyone in one go. Candidates without scores show as "not marked". The CSV opens correctly in Excel, including non-English names.
-6. **Reopen** unlocks a submitted assessment, for example if a candidate submitted by mistake.
+6. **⋯ → Reopen** unlocks a submitted assessment, for example if a candidate submitted by mistake.
 
 ### How the active-time timer works
 - While the tab is visible and the candidate has used the keyboard or mouse in the last **5 minutes**, the browser sends a heartbeat every 30 s.
@@ -124,10 +131,11 @@ The keyword auto-score is a **suggestion**. It checks for the key techniques nam
 ```
 src/
   pages/LoginPage.tsx
-  pages/candidate/   WelcomePage, AssessmentPage (editors, autosave, timer, review & submit), SubmittedPage
+  pages/candidate/   WelcomePage, AssessmentPage (editors, autosave, timer, review & submit), SubmittedPage,
+                     ScheduledGate (waiting screen before a scheduled start)
   pages/admin/       CandidatesPage (accounts, passwords, expiry, summary export), ReviewPage (marking, Word export)
   components/        RichTextEditor (Tiptap), CodeEditor (CodeMirror), DiagramEditor (Excalidraw), LoginBackdrop,
-                     CandidateHeader, ErrorBoundary, ui
+                     CandidateHeader, ErrorBoundary, ActionMenu (row ⋯ menu), ui
   pages/admin/AdminHeader.tsx        header with sign-out and theme toggle
   lib/               supabase (client, error messages), auth (roles), types, format (dates, Singapore-time helpers, elapsed)
                      useActiveTimer (heartbeat / pause), useAutosave (debounced, offline-safe saves),
@@ -149,6 +157,7 @@ supabase/
   migrations/003_start_on_first_answer.sql   trigger: started_at is also stamped by the server on the first answer write
   migrations/004_server_updated_at.sql       trigger: answers.updated_at is stamped by the server
   migrations/005_answer_total_cap.sql        trigger: caps a candidate's total stored answers (15 MB)
+  migrations/006_scheduled_start.sql         optional scheduled start: access_starts_at, enforced in RLS and RPCs
   functions/admin-candidates/        create / reset_password / delete candidate accounts
 scripts/generate-seed.mjs            private content -> seed SQL (+ validation)
 scripts/package-sample-data.sh       CSVs -> zip for Storage

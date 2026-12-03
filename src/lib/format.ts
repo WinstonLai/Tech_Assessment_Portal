@@ -81,3 +81,8 @@ export function round1(n: number): number {
 export function isExpired(iso: string): boolean {
   return Date.now() >= new Date(iso).getTime();
 }
+
+/** True while a scheduled start is still in the future. No start time (or an unreadable one) means open. */
+export function isScheduled(startsAtIso: string | null | undefined, now = Date.now()): boolean {
+  return !!startsAtIso && now < new Date(startsAtIso).getTime();
+}

@@ -3,7 +3,7 @@ import { Link } from 'react-router-dom';
 import { saveAs } from 'file-saver';
 import { errorMessage, supabase } from '../../lib/supabase';
 import { useAuth } from '../../lib/auth';
-import { formatDateTime, formatDateTimeSgt, formatDuration, isExpired, toLocalInput } from '../../lib/format';
+import { formatDateTime, formatDateTimeSgt, formatDuration, isExpired, isScheduled, toLocalInput } from '../../lib/format';
 import { computeAutoMarks, sectionTotals } from '../../lib/marking';
 import { buildSummaryCsv } from '../../lib/summary';
 import { buildInvitationEmail } from '../../lib/invitationEmail';
@@ -11,13 +11,33 @@ import { fetchAllRows } from '../../lib/paginate';
 import { buildSummaryReport } from '../../lib/exportDocx';
 import type { AnswerKey, Candidate, Mark, Question } from '../../lib/types';
 import { Alert, Button, Modal, Spinner, StatusBadge, inputClass } from '../../components/ui';
+import ActionMenu, { type ActionItem } from '../../components/ActionMenu';
 import AdminHeader from './AdminHeader';
 
 const DEFAULT_ACCESS_DAYS = 3;
-const defaultExpiry = () => toLocalInput(new Date(Date.now() + DEFAULT_ACCESS_DAYS * 86400_000));
+const daysAfter = (baseMs: number, days: number) => toLocalInput(new Date(baseMs + days * 86400_000));
+/** Expiry suggested for a new candidate: counted from the scheduled start if there is one, otherwise from now. */
+const defaultExpiry = (mode: StartMode, start: string) => {
+  const from = mode === 'later' ? Date.parse(start) : NaN;
+  return daysAfter(Number.isNaN(from) ? Date.now() : from, DEFAULT_ACCESS_DAYS);
+};
+/** Tomorrow at 10:00, the admin's time: only a starting point for the picker. */
+const defaultStart = () => {
+  const d = new Date(Date.now() + 86400_000);
+  d.setHours(10, 0, 0, 0);
+  return toLocalInput(d);
+};
 const portalUrl = () => window.location.href.split('#')[0];
 
-interface Credentials { candidate: Candidate; password: string; isNew: boolean }
+interface Credentials {
+  candidate: Candidate;
+  password: string;
+  isNew: boolean;
+  /** A start time was requested but the server did not store it, so the candidate can sign in already. */
+  startNotSaved?: boolean;
+}
+
+type StartMode = 'now' | 'later';
 
 async function invoke(body: Record<string, unknown>) {
   const { data, error } = await supabase.functions.invoke('admin-candidates', { body });
@@ -35,7 +55,8 @@ export default function CandidatesPage() {
   const [filter, setFilter] = useState('');
   const [showAdd, setShowAdd] = useState(false);
   const [creds, setCreds] = useState<Credentials | null>(null);
-  const [editExpiry, setEditExpiry] = useState<Candidate | null>(null);
+  const [editAccess, setEditAccess] = useState<Candidate | null>(null);
+  const [confirmDisable, setConfirmDisable] = useState<Candidate | null>(null);
   const [confirmDelete, setConfirmDelete] = useState<Candidate | null>(null);
   const [confirmReset, setConfirmReset] = useState<Candidate | null>(null);
   const [confirmReopen, setConfirmReopen] = useState<Candidate | null>(null);
@@ -162,6 +183,16 @@ export default function CandidatesPage() {
     saveAs(new Blob([buildSummaryCsv(rows, questions)], { type: 'text/csv;charset=utf-8' }), `WellnessTrack_Candidate_Summary_${stamp}.csv`);
   };
 
+  // Everything except opening the review page lives in the row's menu, so rows stay narrow and hard to mis-click.
+  const rowActions = (c: Candidate): ActionItem[] => [
+    { label: 'Edit access', onSelect: () => setEditAccess(c) },
+    { label: 'New password', onSelect: () => setConfirmReset(c) },
+    // Disabling locks out a signed-in candidate at once, so it asks first; enabling is harmless.
+    { label: c.is_active ? 'Disable' : 'Enable', onSelect: () => (c.is_active ? setConfirmDisable(c) : void toggleActive(c)) },
+    ...(c.status === 'submitted' ? [{ label: 'Reopen', onSelect: () => { setExtendOnReopen(true); setConfirmReopen(c); } }] : []),
+    { label: 'Delete', danger: true, onSelect: () => setConfirmDelete(c) },
+  ];
+
   const visible = (candidates ?? []).filter((c) =>
     !filter || `${c.full_name ?? ''} ${c.email}`.toLowerCase().includes(filter.toLowerCase()));
 
@@ -187,16 +218,16 @@ export default function CandidatesPage() {
 
         {!candidates ? <Spinner /> : (
           <div className="overflow-x-auto rounded-xl border border-slate-200 bg-surface shadow-sm">
-            <table className="w-full min-w-[1100px] text-sm">
+            <table className="w-full min-w-[860px] text-sm">
               <thead className="bg-slate-50 text-left text-xs uppercase tracking-wide text-slate-500">
                 <tr>
-                  <th className="px-4 py-3">Candidate</th>
-                  <th className="px-4 py-3">Status</th>
-                  <th className="px-4 py-3">Active time</th>
-                  <th className="px-4 py-3">Submitted</th>
-                  <th className="px-4 py-3">Access until</th>
-                  <th className="px-4 py-3">Score</th>
-                  <th className="px-4 py-3 text-right">Actions</th>
+                  <th className="px-3 py-3">Candidate</th>
+                  <th className="px-3 py-3">Status</th>
+                  <th className="px-3 py-3">Active time</th>
+                  <th className="px-3 py-3">Submitted</th>
+                  <th className="px-3 py-3">Access window</th>
+                  <th className="px-3 py-3">Score</th>
+                  <th className="px-3 py-3 text-right">Actions</th>
                 </tr>
               </thead>
               <tbody>
@@ -209,40 +240,41 @@ export default function CandidatesPage() {
                 )}
                 {visible.map((c) => {
                   const expired = isExpired(c.access_expires_at);
+                  const scheduled = isScheduled(c.access_starts_at);
                   const score = scoreOf(c.id);
                   const busy = busyId === c.id;
                   return (
                     <tr key={c.id} className="border-t border-slate-100 align-top">
-                      <td className="px-4 py-3">
-                        <div className="font-medium">{c.full_name || '—'}</div>
-                        <div className="text-slate-500">{c.email}</div>
+                      <td className="px-3 py-3">
+                        {/* Capped so one long address cannot push the actions off a small screen. */}
+                        <div className="min-w-40 max-w-64 wrap-anywhere">
+                          <div className="font-medium">{c.full_name || '—'}</div>
+                          <div className="text-slate-500">{c.email}</div>
+                        </div>
                       </td>
-                      <td className="space-x-1 px-4 py-3">
-                        <StatusBadge status={c.status} />
-                        {!c.is_active && <StatusBadge status="inactive" />}
-                        {expired && c.status !== 'submitted' && <StatusBadge status="expired" />}
+                      <td className="px-3 py-3">
+                        <div className="flex flex-wrap gap-1">
+                          <StatusBadge status={c.status} />
+                          {scheduled && c.status !== 'submitted' && <StatusBadge status="scheduled" />}
+                          {!c.is_active && <StatusBadge status="inactive" />}
+                          {expired && c.status !== 'submitted' && <StatusBadge status="expired" />}
+                        </div>
                       </td>
-                      <td className="px-4 py-3 font-mono">{formatDuration(c.active_seconds)}</td>
-                      <td className="px-4 py-3">{formatDateTime(c.submitted_at)}</td>
-                      <td className={`px-4 py-3 ${expired ? 'text-rose-600 dark:text-rose-400' : ''}`}>
-                        <button className="underline decoration-dotted hover:text-indigo-700 dark:hover:text-indigo-300" onClick={() => setEditExpiry(c)}>
-                          {formatDateTime(c.access_expires_at)}
+                      <td className="px-3 py-3 font-mono">{formatDuration(c.active_seconds)}</td>
+                      <td className="px-3 py-3">{formatDateTime(c.submitted_at)}</td>
+                      <td className={`whitespace-nowrap px-3 py-3 ${expired ? 'text-rose-600 dark:text-rose-400' : ''}`}>
+                        {scheduled && <div className="text-xs text-slate-500">Opens {formatDateTime(c.access_starts_at)}</div>}
+                        <button className="text-left underline decoration-dotted hover:text-indigo-700 dark:hover:text-indigo-300" title="Edit access" onClick={() => setEditAccess(c)}>
+                          {scheduled && 'Until '}{formatDateTime(c.access_expires_at)}
                         </button>
                       </td>
-                      <td className="px-4 py-3 font-semibold">{score == null ? <span className="font-normal text-slate-500">not marked</span> : `${score} / ${maxTotal}`}</td>
-                      <td className="px-4 py-3">
-                        <div className="flex flex-wrap justify-end gap-1">
-                          <Link to={`/admin/candidates/${c.id}`} className="rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-indigo-700">
+                      <td className="px-3 py-3 font-semibold">{score == null ? <span className="font-normal text-slate-500">not marked</span> : `${score} / ${maxTotal}`}</td>
+                      <td className="px-3 py-3">
+                        <div className="flex items-center justify-end gap-3">
+                          <Link to={`/admin/candidates/${c.id}`} className="min-w-28 whitespace-nowrap rounded-lg bg-indigo-600 px-3 py-1.5 text-center text-xs font-semibold text-white hover:bg-indigo-700">
                             {c.status === 'submitted' ? 'Mark & export' : 'View'}
                           </Link>
-                          <Button variant="secondary" className="!px-2.5 !py-1.5 !text-xs" disabled={busy} onClick={() => setConfirmReset(c)}>New password</Button>
-                          <Button variant="secondary" className="!px-2.5 !py-1.5 !text-xs" disabled={busy} onClick={() => toggleActive(c)}>
-                            {c.is_active ? 'Disable' : 'Enable'}
-                          </Button>
-                          {c.status === 'submitted' && (
-                            <Button variant="secondary" className="!px-2.5 !py-1.5 !text-xs" disabled={busy} onClick={() => { setExtendOnReopen(true); setConfirmReopen(c); }}>Reopen</Button>
-                          )}
-                          <Button variant="ghost" className="!px-2.5 !py-1.5 !text-xs text-rose-700 dark:text-rose-300" disabled={busy} onClick={() => setConfirmDelete(c)}>Delete</Button>
+                          <ActionMenu label={`More actions for ${c.email}`} items={rowActions(c)} disabled={busy} />
                         </div>
                       </td>
                     </tr>
@@ -253,7 +285,7 @@ export default function CandidatesPage() {
           </div>
         )}
         <p className="text-xs text-slate-500">
-          “New password” issues a fresh password (the old one stops working for new sign-ins) and, if access had expired, extends it by {DEFAULT_ACCESS_DAYS} days.
+          The ⋯ menu on each row holds the other actions. “New password” issues a fresh password (the old one stops working for new sign-ins) and, if access had expired, extends it by {DEFAULT_ACCESS_DAYS} days.
           It does not re-enable a disabled candidate and does not sign out a candidate who is already signed in.
           “Disable” blocks access immediately, even for a candidate who is already signed in; “Enable” restores it.
         </p>
@@ -265,7 +297,23 @@ export default function CandidatesPage() {
         onCreated={async (cr) => { setShowAdd(false); setCreds(cr); await load(); }}
       />
       <CredentialsModal creds={creds} onClose={() => setCreds(null)} />
-      <ExpiryModal candidate={editExpiry} onClose={() => setEditExpiry(null)} onSaved={async () => { setEditExpiry(null); await load(); }} />
+      <AccessModal candidate={editAccess} onClose={() => setEditAccess(null)} onSaved={async () => { setEditAccess(null); await load(); }} />
+      <Modal
+        open={!!confirmDisable}
+        title="Disable this candidate?"
+        onClose={() => setConfirmDisable(null)}
+        footer={
+          <>
+            <Button variant="secondary" onClick={() => setConfirmDisable(null)}>Cancel</Button>
+            <Button variant="danger" onClick={() => { const c = confirmDisable!; setConfirmDisable(null); void toggleActive(c); }}>Disable</Button>
+          </>
+        }
+      >
+        <p className="text-sm text-slate-600">
+          <strong>{confirmDisable?.email}</strong> loses access straight away, even if they are signed in and working on the
+          assessment. Their answers are kept, and you can enable them again.
+        </p>
+      </Modal>
       <Modal
         open={!!confirmReset}
         title="Issue a new password?"
@@ -305,7 +353,7 @@ export default function CandidatesPage() {
             </label>
           )}
           {confirmReopen && !confirmReopen.is_active && (
-            <p className="text-amber-800 dark:text-amber-300">This candidate is currently disabled. Click “Enable” as well, or they still cannot sign in.</p>
+            <p className="text-amber-800 dark:text-amber-300">This candidate is currently disabled. Choose “Enable” from their ⋯ menu as well, or they still cannot sign in.</p>
           )}
         </div>
       </Modal>
@@ -335,24 +383,44 @@ export default function CandidatesPage() {
 function AddCandidateModal({ open, onClose, onCreated }: { open: boolean; onClose: () => void; onCreated: (c: Credentials) => void }) {
   const [email, setEmail] = useState('');
   const [name, setName] = useState('');
-  const [expiry, setExpiry] = useState(defaultExpiry);
+  const [mode, setMode] = useState<StartMode>('now');
+  const [start, setStart] = useState(defaultStart);
+  const [expiry, setExpiry] = useState(() => defaultExpiry('now', ''));
+  // Until the admin types an expiry of their own, it follows the start time.
+  const [expiryEdited, setExpiryEdited] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     if (!open) return;
-    setEmail(''); setName(''); setExpiry(defaultExpiry()); setError(null);
+    setEmail(''); setName(''); setMode('now'); setStart(defaultStart()); setExpiry(defaultExpiry('now', ''));
+    setExpiryEdited(false); setError(null);
     // Wake the Edge Function while the admin types, so "Create" does not pay for a cold start. Best effort only.
     void supabase.functions.invoke('admin-candidates', { body: { action: 'ping' } }).catch(() => {});
   }, [open]);
 
+  const changeMode = (m: StartMode) => {
+    setMode(m);
+    if (!expiryEdited) setExpiry(defaultExpiry(m, start));
+  };
+  const changeStart = (v: string) => {
+    setStart(v);
+    if (!expiryEdited) setExpiry(defaultExpiry('later', v));
+  };
+
   const submit = async (e: FormEvent) => {
     e.preventDefault();
-    setBusy(true);
     setError(null);
+    if (mode === 'later') {
+      if (!(Date.parse(start) > Date.now())) { setError('The start time must be in the future. Choose “Start now” to open access immediately.'); return; }
+      if (!(Date.parse(expiry) > Date.parse(start))) { setError('Access must expire after the start time.'); return; }
+    }
+    setBusy(true);
     try {
-      const data = await invoke({ action: 'create', email, full_name: name, access_expires_at: new Date(expiry).toISOString() });
-      onCreated({ candidate: data.candidate, password: data.password, isNew: true });
+      const startsAt = mode === 'later' ? new Date(start).toISOString() : undefined;
+      const data = await invoke({ action: 'create', email, full_name: name, access_starts_at: startsAt, access_expires_at: new Date(expiry).toISOString() });
+      // An Edge Function deployed before scheduling existed ignores the start time without an error.
+      onCreated({ candidate: data.candidate, password: data.password, isNew: true, startNotSaved: !!startsAt && !data.candidate.access_starts_at });
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     }
@@ -370,9 +438,10 @@ function AddCandidateModal({ open, onClose, onCreated }: { open: boolean; onClos
           <label className="mb-1 block text-sm font-medium" htmlFor="c-name">Full name</label>
           <input id="c-name" className={inputClass} value={name} onChange={(e) => setName(e.target.value)} />
         </div>
+        <StartFields idPrefix="c" mode={mode} onMode={changeMode} value={start} onValue={changeStart} nowLabel="Start now" />
         <div>
           <label className="mb-1 block text-sm font-medium" htmlFor="c-exp">Access expires</label>
-          <input id="c-exp" type="datetime-local" required className={inputClass} value={expiry} onChange={(e) => setExpiry(e.target.value)} />
+          <input id="c-exp" type="datetime-local" required className={inputClass} value={expiry} onChange={(e) => { setExpiry(e.target.value); setExpiryEdited(true); }} />
         </div>
         {error && <Alert>{error}</Alert>}
         <div className="flex justify-end gap-2 pt-2">
@@ -392,7 +461,8 @@ function CredentialsModal({ creds, onClose }: { creds: Credentials | null; onClo
     const { candidate: c, password, isNew } = creds;
     return {
       ...buildInvitationEmail({
-        fullName: c.full_name, email: c.email, password, expiresAtIso: c.access_expires_at, portalUrl: portalUrl(), isNew,
+        fullName: c.full_name, email: c.email, password, startsAtIso: c.access_starts_at, expiresAtIso: c.access_expires_at,
+        portalUrl: portalUrl(), isNew,
       }),
       expired: isExpired(c.access_expires_at),
     };
@@ -417,7 +487,14 @@ function CredentialsModal({ creds, onClose }: { creds: Credentials | null; onClo
       <div className="space-y-4">
         <Alert kind="warning">This password is shown only once. Copy it now — you can always issue a new one later.</Alert>
         {!c.is_active && (
-          <Alert kind="warning">This candidate is currently <strong>disabled</strong> and cannot sign in. Click “Enable” on the candidates page before sending these details.</Alert>
+          <Alert kind="warning">This candidate is currently <strong>disabled</strong> and cannot sign in. Choose “Enable” from their ⋯ menu before sending these details.</Alert>
+        )}
+        {creds.startNotSaved && (
+          <Alert>
+            The start time was <strong>not saved</strong>: this candidate can sign in right now, and the email below does not
+            mention a start time. Do not send it. Deploy the latest <code>admin-candidates</code> function, set the start with
+            ⋯ → Edit access, then issue a new password.
+          </Alert>
         )}
         {expired && (
           <Alert kind="warning">This candidate’s access has <strong>already expired</strong>, so the dates in the email below are in the past. Set a new expiry on the candidates page, then issue a new password before sending.</Alert>
@@ -428,6 +505,9 @@ function CredentialsModal({ creds, onClose }: { creds: Credentials | null; onClo
           <Button variant="ghost" className="!py-1 !text-xs" onClick={() => copy(c.email, 'email')}>{copied === 'email' ? 'Copied' : 'Copy'}</Button>
           <span className="text-slate-500">Password</span><span className="font-mono text-base font-semibold">{password}</span>
           <Button variant="ghost" className="!py-1 !text-xs" onClick={() => copy(password, 'pw')}>{copied === 'pw' ? 'Copied' : 'Copy'}</Button>
+          {isScheduled(c.access_starts_at) && (
+            <><span className="text-slate-500">Opens</span><span>{formatDateTimeSgt(c.access_starts_at!)}</span><span /></>
+          )}
           <span className="text-slate-500">Expires</span><span>{formatDateTimeSgt(c.access_expires_at)}</span><span />
         </div>
         <div>
@@ -449,31 +529,93 @@ function CredentialsModal({ creds, onClose }: { creds: Credentials | null; onClo
   );
 }
 
-function ExpiryModal({ candidate, onClose, onSaved }: { candidate: Candidate | null; onClose: () => void; onSaved: () => void }) {
+/** "Start now" or a scheduled date and time. */
+function StartFields({ idPrefix, mode, onMode, value, onValue, nowLabel }: {
+  idPrefix: string; mode: StartMode; onMode: (m: StartMode) => void; value: string; onValue: (v: string) => void; nowLabel: string;
+}) {
+  return (
+    <fieldset>
+      <legend className="mb-1 text-sm font-medium">Assessment access</legend>
+      <div className="flex flex-wrap gap-x-5 gap-y-1 text-sm">
+        {([['now', nowLabel], ['later', 'Schedule a start time']] as const).map(([m, label]) => (
+          <label key={m} className="flex items-center gap-2">
+            <input type="radio" name={`${idPrefix}-mode`} checked={mode === m} onChange={() => onMode(m)} />
+            {label}
+          </label>
+        ))}
+      </div>
+      {mode === 'later' && (
+        <div className="mt-2">
+          <label className="mb-1 block text-sm font-medium" htmlFor={`${idPrefix}-start`}>Starts at</label>
+          <input id={`${idPrefix}-start`} type="datetime-local" required className={inputClass} value={value} onChange={(e) => onValue(e.target.value)} />
+          <p className="mt-1 text-xs text-slate-500">In your computer’s time zone. The candidate cannot see the questions or data before this.</p>
+        </div>
+      )}
+    </fieldset>
+  );
+}
+
+function AccessModal({ candidate, onClose, onSaved }: { candidate: Candidate | null; onClose: () => void; onSaved: () => void }) {
+  const [mode, setMode] = useState<StartMode>('now');
+  const [start, setStart] = useState('');
   const [value, setValue] = useState('');
   const [error, setError] = useState<string | null>(null);
-  useEffect(() => { if (candidate) { setValue(toLocalInput(candidate.access_expires_at)); setError(null); } }, [candidate]);
+  useEffect(() => {
+    if (!candidate) return;
+    const scheduled = isScheduled(candidate.access_starts_at);
+    setMode(scheduled ? 'later' : 'now');
+    setStart(scheduled ? toLocalInput(candidate.access_starts_at!) : defaultStart());
+    setValue(toLocalInput(candidate.access_expires_at));
+    setError(null);
+  }, [candidate]);
   if (!candidate) return null;
+
   const save = async () => {
-    const when = new Date(value);
-    if (!value || Number.isNaN(when.getTime())) { setError('Enter a valid date and time.'); return; }
-    const { error } = await supabase.from('candidates').update({ access_expires_at: when.toISOString() }).eq('id', candidate.id);
+    const expires = new Date(value);
+    if (!value || Number.isNaN(expires.getTime())) { setError('Enter a valid expiry date and time.'); return; }
+    const current = candidate.access_starts_at ?? null;
+    // undefined = leave the stored start alone, so editing only the expiry never rewrites it.
+    let startsAt: string | null | undefined;
+    if (mode === 'later') {
+      const unchanged = current !== null && start === toLocalInput(current);
+      const from = unchanged ? Date.parse(current) : Date.parse(start);
+      if (!unchanged && !(from > Date.now())) { setError('The start time must be in the future.'); return; }
+      if (!(expires.getTime() > from)) { setError('Access must expire after the start time.'); return; }
+      if (!unchanged) startsAt = new Date(from).toISOString();
+    } else if (current !== null && (isScheduled(current) || Date.parse(current) >= expires.getTime())) {
+      // Opening a scheduled candidate now, or ending access before an old start (which the database rejects).
+      startsAt = null;
+    }
+    const { error } = await supabase.from('candidates')
+      .update({ access_expires_at: expires.toISOString(), ...(startsAt === undefined ? {} : { access_starts_at: startsAt }) })
+      .eq('id', candidate.id);
     if (error) setError(await errorMessage(error));
     else onSaved();
   };
+
+  const from = mode === 'later' ? Date.parse(start) : NaN;
   return (
-    <Modal open title={`Access expiry — ${candidate.email}`} onClose={onClose}
+    <Modal open title={`Edit access — ${candidate.email}`} onClose={onClose}
       footer={<><Button variant="secondary" onClick={onClose}>Cancel</Button><Button onClick={save}>Save</Button></>}>
-      <label className="mb-1 block text-sm font-medium" htmlFor="exp">Access expires</label>
-      <input id="exp" type="datetime-local" className={inputClass} value={value} onChange={(e) => setValue(e.target.value)} />
-      <div className="mt-2 flex gap-2">
-        {[1, 3, 7].map((d) => (
-          <Button key={d} variant="ghost" className="!py-1 !text-xs" onClick={() => setValue(toLocalInput(new Date(Date.now() + d * 86400_000)))}>
-            +{d} day{d > 1 ? 's' : ''} from now
-          </Button>
-        ))}
+      <div className="space-y-3">
+        <StartFields idPrefix="a" mode={mode} onMode={setMode} value={start} onValue={setStart} nowLabel="Open now" />
+        {mode === 'later' && candidate.status !== 'not_started' && (
+          <Alert kind="warning">This candidate has already started. A later start time locks them out until then.</Alert>
+        )}
+        <div>
+          <label className="mb-1 block text-sm font-medium" htmlFor="exp">Access expires</label>
+          <input id="exp" type="datetime-local" className={inputClass} value={value} onChange={(e) => setValue(e.target.value)} />
+          <div className="mt-2 flex flex-wrap gap-2">
+            {[1, 3, 7].map((d) => (
+              <Button key={d} variant="ghost" className="!px-2 !py-1 !text-xs" onClick={() => setValue(daysAfter(Number.isNaN(from) ? Date.now() : from, d))}>
+                +{d} day{d > 1 ? 's' : ''} {mode === 'later' ? 'after start' : 'from now'}
+              </Button>
+            ))}
+          </div>
+        </div>
+        <p className="text-xs text-slate-500">An invitation you have already sent keeps its old dates, so tell the candidate about any change.</p>
+        {error && <Alert>{error}</Alert>}
       </div>
-      {error && <div className="mt-3"><Alert>{error}</Alert></div>}
     </Modal>
   );
 }

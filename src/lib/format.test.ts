@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { accessDays, daysPhrase, elapsedSeconds, formatDateTimeSgt, formatDeadlineSgt } from './format';
+import { accessDays, daysPhrase, elapsedSeconds, formatDateTimeSgt, formatDeadlineSgt, isScheduled } from './format';
 
 describe('Singapore-time formatting', () => {
   // 09:32 UTC = 17:32 SGT, a Thursday
@@ -71,5 +71,19 @@ describe('elapsedSeconds', () => {
 
   it('never goes negative', () => {
     expect(elapsedSeconds(start, '2026-10-03T07:00:00Z')).toBe(0);
+  });
+});
+
+describe('isScheduled', () => {
+  const now = Date.parse('2026-10-05T00:00:00Z');
+
+  it('is true only while the start is still ahead', () => {
+    expect(isScheduled('2026-10-05T00:00:01Z', now)).toBe(true);
+    expect(isScheduled('2026-10-05T00:00:00Z', now)).toBe(false);
+    expect(isScheduled('2026-10-04T00:00:00Z', now)).toBe(false);
+  });
+
+  it('treats no start time, or an unreadable one, as open', () => {
+    for (const v of [null, undefined, '', 'garbage']) expect(isScheduled(v, now)).toBe(false);
   });
 });

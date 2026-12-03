@@ -151,6 +151,7 @@ export default function ReviewPage() {
                   </div>
                   <div><dt className="text-slate-500">Started</dt><dd>{formatDateTime(candidate.started_at)}</dd></div>
                   <div><dt className="text-slate-500">Submitted</dt><dd>{formatDateTime(candidate.submitted_at)}</dd></div>
+                  {candidate.access_starts_at && <div><dt className="text-slate-500">Access from</dt><dd>{formatDateTime(candidate.access_starts_at)}</dd></div>}
                   <div><dt className="text-slate-500">Access until</dt><dd>{formatDateTime(candidate.access_expires_at)}</dd></div>
                 </dl>
                 {candidate.status !== 'submitted' && (

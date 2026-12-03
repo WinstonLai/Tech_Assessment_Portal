@@ -1,10 +1,12 @@
-import { accessDays, daysPhrase, formatDateTimeSgt, formatDeadlineSgt } from './format';
+import { accessDays, daysPhrase, formatDateTimeSgt, formatDeadlineSgt, isScheduled } from './format';
 
 export interface InvitationInput {
   fullName: string | null;
   email: string;
   password: string;
   expiresAtIso: string;
+  /** Scheduled start of access; the wording changes only while it is still in the future. */
+  startsAtIso?: string | null;
   portalUrl: string;
   /** True for a first invitation; false when only the password was reset (candidate may be mid-assessment). */
   isNew?: boolean;
@@ -20,12 +22,15 @@ export function buildInvitationEmail(i: InvitationInput): { subject: string; bod
   const firstName = name.split(/\s+/)[0] || 'candidate';
   const expires = formatDateTimeSgt(i.expiresAtIso);
   const deadline = formatDeadlineSgt(i.expiresAtIso);
+  const now = i.now ?? Date.now();
+  const startsAt = i.startsAtIso && isScheduled(i.startsAtIso, now) ? i.startsAtIso : null;
 
   const loginLines = (indent = '') =>
     [
       `Portal: ${i.portalUrl}`,
       `Email: ${i.email}`,
       `Password: ${i.password}`,
+      ...(startsAt ? [`Access opens: ${formatDateTimeSgt(startsAt)}`] : []),
       `Access expires: ${expires}`,
     ]
       .map((l) => indent + l)
@@ -40,7 +45,9 @@ export function buildInvitationEmail(i: InvitationInput): { subject: string; bod
 Your password for the technical assessment portal has been reset. Please use the details below to sign in:
 ${loginLines()}
 
-Your saved answers are kept, so you can pick up where you left off. Please submit by ${deadline} (Singapore Time).
+${startsAt
+  ? `You can sign in at any time, but the assessment only opens at ${formatDeadlineSgt(startsAt)} (Singapore Time).`
+  : 'Your saved answers are kept, so you can pick up where you left off.'} Please submit by ${deadline} (Singapore Time).
 
 Thanks.`;
     return { subject, body };
@@ -51,7 +58,9 @@ Thanks.`;
     : '[Assessment] Internship Tech Assessment';
   const within = Number.isNaN(Date.parse(i.expiresAtIso))
     ? 'the access period'
-    : daysPhrase(accessDays(i.expiresAtIso, i.now));
+    : daysPhrase(accessDays(i.expiresAtIso, startsAt ? new Date(startsAt).getTime() : now));
+  const startingFrom = startsAt ? `, starting from ${formatDeadlineSgt(startsAt)} (Singapore Time)` : '';
+  const opensNote = startsAt ? 'The assessment will only be available from the access opening time above. ' : '';
 
   const body = `Hi ${firstName},
 
@@ -61,11 +70,11 @@ You are currently shortlisted for an internship with us.
 
 As part of the next step of the selection process, we would require you to:
 
-1. Complete a technical assessment online within ${within}.
+1. Complete a technical assessment online within ${within}${startingFrom}.
 
 ${loginLines(INDENT)}
 
-${INDENT}You can save and exit at any time and resume later. Your active time is shown on screen; the total time from when you first open the assessment to your submission is also recorded. Please submit before your access expires.
+${INDENT}${opensNote}You can save and exit at any time and resume later. Your active time is shown on screen; the total time from when you first open the assessment to your submission is also recorded. Please submit before your access expires.
 
 2. Please share any example of your past data engineering or analytics project you have worked on. Kindly ensure that all code and/or reports are submitted in PDF format, as other file formats may be blocked by the email server and could affect our assessment of your submission.
 

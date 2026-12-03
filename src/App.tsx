@@ -8,6 +8,7 @@ import { Alert, Button, FullPageSpinner } from './components/ui';
 import LoginPage from './pages/LoginPage';
 import WelcomePage from './pages/candidate/WelcomePage';
 import SubmittedPage from './pages/candidate/SubmittedPage';
+import ScheduledGate from './pages/candidate/ScheduledGate';
 
 const AssessmentPage = lazy(() => import('./pages/candidate/AssessmentPage'));
 const CandidatesPage = lazy(() => import('./pages/admin/CandidatesPage'));
@@ -74,7 +75,7 @@ function RequireCandidate() {
   if (isExpired(candidate.access_expires_at)) {
     return <NoAccess message="Your access window for this assessment has expired. Please contact the recruiter if you need more time." unsavedFor={candidate.id} />;
   }
-  return <Outlet />;
+  return <ScheduledGate candidate={candidate}><Outlet /></ScheduledGate>;
 }
 
 function RequireAdmin() {

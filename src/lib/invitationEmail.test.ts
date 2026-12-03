@@ -64,6 +64,29 @@ describe('buildInvitationEmail', () => {
     expect(body).toContain('\nEmail: johnlim.kang@gmail.com\nPassword: ');
   });
 
+  it('states when a scheduled assessment opens and counts the days from then', () => {
+    const { body } = buildInvitationEmail({
+      ...base, startsAtIso: '2026-10-07T02:00:00Z', expiresAtIso: '2026-10-10T02:00:00Z',
+    });
+    expect(body).toContain('within three days, starting from Wednesday, 7th October 2026, 10:00 AM (Singapore Time).');
+    expect(body).toContain('\n   Access opens: Oct 07, 2026, 10:00 AM SGT\n   Access expires: Oct 10, 2026, 10:00 AM SGT\n');
+    expect(body).toContain('only be available from the access opening time above. You can save and exit');
+  });
+
+  it('keeps the start-now wording when the start time is absent or already past', () => {
+    const plain = buildInvitationEmail(base).body;
+    expect(buildInvitationEmail({ ...base, startsAtIso: null }).body).toBe(plain);
+    expect(buildInvitationEmail({ ...base, startsAtIso: '2026-10-01T00:00:00Z' }).body).toBe(plain);
+    expect(plain).not.toContain('Access opens');
+  });
+
+  it('tells a not-yet-open candidate with a new password when the assessment opens', () => {
+    const { body } = buildInvitationEmail({ ...base, isNew: false, startsAtIso: '2026-10-07T02:00:00Z' });
+    expect(body).toContain('Access opens: Oct 07, 2026, 10:00 AM SGT');
+    expect(body).toContain('only opens at Wednesday, 7th October 2026, 10:00 AM (Singapore Time).');
+    expect(body).not.toContain('pick up where you left off');
+  });
+
   it('sends a short password-reset message instead of the full invitation', () => {
     const { subject, body } = buildInvitationEmail({ ...base, isNew: false });
     expect(subject).toBe("[Assessment] New login details for John Luke Lim Kang's Internship Tech Assessment");
