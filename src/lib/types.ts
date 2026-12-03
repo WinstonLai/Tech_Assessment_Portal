@@ -20,6 +20,8 @@ export interface Candidate {
   email: string;
   full_name: string | null;
   access_expires_at: string;
+  /** Scheduled start of access. Null or absent means access opened as soon as the account was created. */
+  access_starts_at?: string | null;
   is_active: boolean;
   status: CandidateStatus;
   started_at: string | null;

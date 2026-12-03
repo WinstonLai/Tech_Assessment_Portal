@@ -1,6 +1,7 @@
 // Supabase Edge Function: admin-only candidate account management.
 // Actions:
-//   create          { email, full_name, access_expires_at }       -> { candidate, password }
+//   create          { email, full_name, access_expires_at,        -> { candidate, password }
+//                     access_starts_at? }  (omit to open access immediately)
 //   reset_password  { candidate_id, access_expires_at? }           -> { candidate, password }
 //   delete          { candidate_id }                               -> { ok }
 //   ping            {}                                             -> { ok }   (admin-only no-op; the UI sends it to warm the function up)
@@ -74,6 +75,11 @@ Deno.serve(async (req) => {
         const expires = String(body.access_expires_at ?? '');
         if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) return json({ error: 'Invalid email' }, 400);
         if (!expires || Number.isNaN(Date.parse(expires))) return json({ error: 'Invalid expiry' }, 400);
+        const starts = String(body.access_starts_at ?? '');
+        if (starts && Number.isNaN(Date.parse(starts))) return json({ error: 'Invalid start time' }, 400);
+        if (starts && Date.parse(starts) >= Date.parse(expires)) {
+          return json({ error: 'The start time must be before the access expiry' }, 400);
+        }
 
         const password = generatePassword();
         const { data: created, error: createErr } = await admin.auth.admin.createUser({
@@ -96,6 +102,8 @@ Deno.serve(async (req) => {
             email,
             full_name: fullName,
             access_expires_at: new Date(expires).toISOString(),
+            // Only sent when scheduled, so "start now" keeps working on a database without migration 006.
+            ...(starts ? { access_starts_at: new Date(starts).toISOString() } : {}),
             password_issued_at: new Date().toISOString(),
             created_by: userData.user.id,
           })

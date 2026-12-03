@@ -42,7 +42,8 @@ export function useActiveTimer(opts: {
   const call = useCallback(async (fn: 'heartbeat' | 'pause_timer') => {
     const { data, error } = await supabase.rpc(fn);
     if (error) {
-      if (/ACCESS_EXPIRED/.test(error.message)) cbRef.current.onExpired?.();
+      // NOT_STARTED: the admin moved the start into the future mid-session; same handling, re-read the account.
+      if (/ACCESS_(EXPIRED|NOT_STARTED)/.test(error.message)) cbRef.current.onExpired?.();
       return null;
     }
     const c = (Array.isArray(data) ? data[0] : data) as Candidate | null;

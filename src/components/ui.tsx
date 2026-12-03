@@ -49,7 +49,8 @@ export function Modal({ open, title, onClose, children, footer, wide, dismissibl
     const previous = document.activeElement as HTMLElement | null;
     const root = dialogRef.current;
     const focusable = () => (root
-      ? Array.from(root.querySelectorAll<HTMLElement>('a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled])'))
+      // Like the browser's own Tab order, a radio group counts only its checked button.
+      ? Array.from(root.querySelectorAll<HTMLElement>('a[href], button:not([disabled]), input:not([disabled]):not([type="radio"]:not(:checked)), select:not([disabled]), textarea:not([disabled])'))
       : []);
     (focusable()[0] ?? root)?.focus();
     const onTab = (e: KeyboardEvent) => {
@@ -126,9 +127,10 @@ export function StatusBadge({ status }: { status: string }) {
     submitted: 'bg-emerald-100 text-emerald-800',
     expired: 'bg-rose-100 text-rose-700 dark:text-rose-300',
     inactive: 'bg-slate-200 text-slate-600',
+    scheduled: 'bg-sky-100 text-sky-800',
   };
   return (
-    <span className={`inline-flex rounded-full px-2 py-0.5 text-xs font-semibold ${map[status] ?? map.not_started}`}>
+    <span className={`inline-flex whitespace-nowrap rounded-full px-2 py-0.5 text-xs font-semibold ${map[status] ?? map.not_started}`}>
       {status.replace('_', ' ')}
     </span>
   );
