@@ -21,7 +21,7 @@ npm run data:zip       # HPB_Interview_Materials CSVs -> private/wellnesstrack_s
 ```
 
 There is no linter configured. `tsconfig.json` excludes `*.test.ts` (they use node APIs), and vitest does not type-check, so test files are not type-checked by any script.
-Tests run in node, except `useActiveTimer.test.ts`, which opts into jsdom with a `// @vitest-environment jsdom` docblock. `exportDocx.test.ts` unzips the generated `.docx` with `jszip` and asserts on its XML. Importing `docx` under Node 26 (not the pinned 24) prints a harmless `localStorage` ExperimentalWarning from the library.
+Tests run in node, except `useActiveTimer.test.ts` and `App.test.ts` (route guards), which opt into jsdom with a `// @vitest-environment jsdom` docblock. `exportDocx.test.ts` unzips the generated `.docx` with `jszip` and asserts on its XML. Importing `docx` under Node 26 (not the pinned 24) prints a harmless `localStorage` ExperimentalWarning from the library.
 
 Deploy: pushing to `main` runs `.github/workflows/deploy.yml` (npm ci → test → build with the `VITE_SUPABASE_*` repo secrets → GitHub Pages). Live URL: https://winstonlai.github.io/Tech_Assessment_Portal/. Supabase project ref: `giqqreoohsuwrxngxdkq`.
 
@@ -40,7 +40,7 @@ The generated `questions.sql` also aborts (changing nothing) if candidates have 
 
 ## Architecture
 
-**Roles** are resolved client-side in `src/lib/auth.tsx`: a row in `admins` makes the user an admin, a row in `candidates` makes them a candidate, otherwise they have no access. If the lookup itself fails (network or outage) the role is `'error'`, which shows a retry screen rather than "not registered". Route guards in `src/App.tsx` (`RequireCandidate` / `RequireAdmin`) redirect on status (submitted → `/submitted`; inactive or expired → blocked). The real enforcement is server-side.
+**Roles** are resolved client-side in `src/lib/auth.tsx`: a row in `admins` makes the user an admin, a row in `candidates` makes them a candidate, otherwise they have no access. If the lookup itself fails (network or outage) the role is `'error'`, which shows a retry screen rather than "not registered". Route guards in `src/App.tsx` (`RequireCandidate` / `RequireAdmin`) redirect on status (submitted → `/submitted`, and off it again once reopened; inactive or expired → blocked). The real enforcement is server-side.
 
 **Database** (`supabase/migrations/001_init.sql`, `002_answer_limits.sql`, `003_start_on_first_answer.sql`, `004_server_updated_at.sql`, `005_answer_total_cap.sql`, `006_scheduled_start.sql`, all idempotent and applied in order; 002 adds the size caps and inline-PNG check on `answers`, 003 a trigger that stamps `started_at` on the first answer write, 004 a trigger that stamps `answers.updated_at` so the client cannot set it, 005 a trigger capping one candidate's total stored answers at 15 MB (sized so 20 candidates stay ~300 MB of the 500 MB free DB; it only rejects writes that grow a row past the cap, so over-cap candidates can still shrink and submit); apply 004 before deploying a frontend that stops sending `updated_at`; 006 adds the scheduled start and redefines functions from 001, so re-run it after any re-run of 001):
 - Helper predicates `is_admin()`, `candidate_has_access()` (active, not expired and, since 006, past `access_starts_at`) and `candidate_can_edit()` (that, plus not submitted) are used by every RLS policy.
