@@ -71,6 +71,8 @@ function RequireCandidate() {
   if (candidate.status === 'submitted') {
     return location.pathname === '/submitted' ? <Outlet /> : <Navigate to="/submitted" replace />;
   }
+  // A reopened candidate who reloads is still at the submitted page's address, so move them off it.
+  if (location.pathname === '/submitted') return <Navigate to="/welcome" replace />;
   if (!candidate.is_active) return <NoAccess message="Your access to this assessment has been disabled. Please contact the recruiter." unsavedFor={candidate.id} />;
   if (isExpired(candidate.access_expires_at)) {
     return <NoAccess message="Your access window for this assessment has expired. Please contact the recruiter if you need more time." unsavedFor={candidate.id} />;
