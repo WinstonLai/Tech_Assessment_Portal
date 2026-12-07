@@ -98,7 +98,7 @@ export default function ActionMenu({ label, items, disabled }: { label: string; 
           aria-label={label}
           onKeyDown={onKeyDown}
           style={pos ?? { top: 0, right: 0, visibility: 'hidden' }}
-          className="fixed z-40 min-w-48 rounded-lg border border-slate-200 bg-surface py-1 text-left shadow-lg"
+          className="fixed z-40 min-w-48 rounded-lg border border-slate-300 bg-surface-raised py-1 text-left shadow-xl ring-1 ring-slate-900/5"
         >
           {items.map((item) => (
             <div key={item.label} role="none" className={item.danger ? 'mt-1 border-t border-slate-200 pt-1' : ''}>
