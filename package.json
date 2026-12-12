@@ -22,7 +22,7 @@
     "@excalidraw/excalidraw": "^0.18.1",
     "@supabase/supabase-js": "^2.117.2",
     "@tiptap/extension-table": "^3.31.4",
-    "@tiptap/extensions": "^3.31.4",
+    "@tiptap/extensions": "^3.35.2",
     "@tiptap/pm": "^3.31.4",
     "@tiptap/react": "^3.31.4",
     "@tiptap/starter-kit": "^3.31.4",
