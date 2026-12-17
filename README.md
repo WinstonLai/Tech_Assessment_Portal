@@ -133,7 +133,7 @@ src/
   pages/LoginPage.tsx
   pages/candidate/   WelcomePage, AssessmentPage (editors, autosave, timer, review & submit), SubmittedPage,
                      ScheduledGate (waiting screen before a scheduled start)
-  pages/admin/       CandidatesPage (accounts, passwords, expiry, summary export), ReviewPage (marking, Word export)
+  pages/admin/       CandidatesPage (accounts, passwords, expiry, summary export) + CandidateModals, ReviewPage (marking, Word export)
   components/        RichTextEditor (Tiptap), CodeEditor (CodeMirror), DiagramEditor (Excalidraw), LoginBackdrop,
                      CandidateHeader, ErrorBoundary, ActionMenu (row ⋯ menu), ui
   pages/admin/AdminHeader.tsx        header with sign-out and theme toggle

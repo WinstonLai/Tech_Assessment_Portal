@@ -18,8 +18,8 @@ import {
 import { marked, type Token, type Tokens } from 'marked';
 import type { JSONContent } from '@tiptap/react';
 import type { Answer, AnswerKey, Candidate, Mark, Question } from './types';
-import { effectiveScore, richTextToPlain, sectionTotals } from './marking';
-import { elapsedSeconds, formatDateTime, formatDuration } from './format';
+import { effectiveScore, richTextToPlain, sectionIds, sectionTotals } from './marking';
+import { elapsedSeconds, formatDateTime, formatDuration, formatScore as fmt } from './format';
 import { rankSummary, type SummaryRow } from './summary';
 import { safePngDataUrl } from './markdown';
 
@@ -293,7 +293,6 @@ export async function buildCandidateReport(input: ReportInput): Promise<Blob> {
   const { candidate, questions, answers, marks, keys } = input;
   numberingInstance = 0;
   const totals = sectionTotals(questions, marks);
-  const fmt = (n: number) => (Math.round(n * 10) / 10).toString();
   // Server-stamped first activity to submission (so far, if not submitted); the candidate cannot shorten it.
   const elapsed = elapsedSeconds(candidate.started_at, candidate.submitted_at);
 
@@ -389,8 +388,7 @@ export async function buildCandidateReport(input: ReportInput): Promise<Blob> {
 export type { SummaryRow };
 
 export async function buildSummaryReport(rows: SummaryRow[], questions: Question[], reviewer: string): Promise<Blob> {
-  const sections = [...new Set(questions.map((q) => q.section))];
-  const fmt = (n: number) => (Math.round(n * 10) / 10).toString();
+  const sections = sectionIds(questions);
   // Same order as the CSV. A candidate with no marks rows has not been auto-scored or reviewed yet: show that,
   // not a misleading 0. Only submitted candidates are ranked; ties share a rank.
   const data = rankSummary(rows, questions);

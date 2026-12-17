@@ -6,7 +6,7 @@ import '@excalidraw/excalidraw/index.css';
 import type { DiagramScene } from '../lib/types';
 import { registerDiagramFlush, trackDiagramSave } from '../lib/diagramFlush';
 import { useTheme } from '../lib/theme';
-import { reviewElements, safeFiles } from '../lib/diagramScene';
+import { blobToDataUrl, PNG_EXPORT_OPTIONS, reviewElements, safeFiles } from '../lib/diagramScene';
 import { configureExcalidrawAssets } from '../lib/excalidrawAssets';
 import { selectedTables, type ElementLike } from '../lib/erd';
 import ErdToolbar, { NO_SELECTION, type ErdSelection } from './ErdToolbar';
@@ -21,15 +21,6 @@ interface Props {
 }
 
 const SAVE_DEBOUNCE_MS = 1500;
-
-function blobToDataUrl(blob: Blob): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const r = new FileReader();
-    r.onload = () => resolve(String(r.result));
-    r.onerror = () => reject(r.error);
-    r.readAsDataURL(blob);
-  });
-}
 
 export default function DiagramEditor({ initialScene, onChange, readOnly = false, height = 560 }: Props) {
   const { theme } = useTheme();
@@ -62,10 +53,7 @@ export default function DiagramEditor({ initialScene, onChange, readOnly = false
           const blob = await exportToBlob({
             elements,
             files,
-            appState: { exportBackground: true, viewBackgroundColor: '#ffffff' },
-            mimeType: 'image/png',
-            exportPadding: 24,
-            maxWidthOrHeight: 1800,
+            ...PNG_EXPORT_OPTIONS,
           });
           png = await blobToDataUrl(blob);
         } catch {

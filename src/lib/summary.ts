@@ -1,6 +1,6 @@
 import { csvCell } from './csv';
 import { elapsedSeconds, formatDuration } from './format';
-import { sectionTotals } from './marking';
+import { sectionIds, sectionTotals } from './marking';
 import type { Candidate, CandidateStatus, Mark, Question } from './types';
 
 export interface SummaryRow {
@@ -53,7 +53,7 @@ const BOM = '﻿';
 
 /** The all-candidates CSV, ranked like the Word summary. Every data cell goes through `csvCell`. */
 export function buildSummaryCsv(rows: SummaryRow[], questions: Question[]): string {
-  const sections = [...new Set(questions.map((q) => q.section))];
+  const sections = sectionIds(questions);
   const lines = [
     ['rank', 'name', 'email', 'status', 'active_time', 'active_seconds', 'elapsed', 'elapsed_seconds', 'started_at', 'submitted_at',
       ...sections.map((s) => `section_${s}`), 'total'].join(','),

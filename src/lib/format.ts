@@ -78,6 +78,16 @@ export function round1(n: number): number {
   return Math.round(n * 10) / 10;
 }
 
+/** A score rounded to one decimal, as text: 7.25 -> "7.3", 8 -> "8". */
+export function formatScore(n: number): string {
+  return String(round1(n));
+}
+
+/** "Section A: Data Modelling" -> "A. Data Modelling", for compact section lists. */
+export function sectionLabel(section: string, title: string): string {
+  return title.replace(/^Section \w+: /, `${section}. `);
+}
+
 export function isExpired(iso: string): boolean {
   return Date.now() >= new Date(iso).getTime();
 }
