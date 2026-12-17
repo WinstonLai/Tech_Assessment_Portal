@@ -7,13 +7,14 @@ import { useAutosave, type SaveStatus } from '../../lib/useAutosave';
 import { flushDiagramSaves } from '../../lib/diagramFlush';
 import { safeStorage } from '../../lib/safeStorage';
 import { shouldApplyRecovered } from '../../lib/recovery';
-import { formatDateTime, formatDuration } from '../../lib/format';
-import { isAnswered } from '../../lib/marking';
+import { formatDateTime, formatDuration, sectionLabel } from '../../lib/format';
+import { isAnswered, sectionIds } from '../../lib/marking';
 import type { Answer, AnswerPatch, Candidate, Question } from '../../lib/types';
 import { Alert, Button, Markdown, Modal, Spinner } from '../../components/ui';
 import CandidateHeader from '../../components/CandidateHeader';
 import RichTextEditor from '../../components/RichTextEditor';
 import CodeEditor from '../../components/CodeEditor';
+import type { RichTextValue } from '../../components/RichTextEditor';
 
 const DiagramEditor = lazy(() => import('../../components/DiagramEditor'));
 
@@ -86,6 +87,18 @@ export default function AssessmentPage() {
     if (current && current !== REVIEW) safeStorage.set(LAST_Q_KEY, current.id);
   }, [current]);
 
+  // Ids of answered questions. Computed once per change to the answers, not once per place that shows it.
+  const answered = useMemo(
+    () => new Set((questions ?? []).filter((q) => isAnswered(answers[q.id] as Answer)).map((q) => q.id)),
+    [questions, answers],
+  );
+
+  // Sidebar groups: each section's label and its questions, in question order.
+  const sections = useMemo(() => sectionIds(questions ?? []).map((s) => {
+    const items = (questions ?? []).filter((q) => q.section === s);
+    return { id: s, label: sectionLabel(s, items[0].section_title), items };
+  }), [questions]);
+
   const update = useCallback((questionId: string, patch: AnswerPatch) => {
     setAnswers((prev) => ({ ...prev, [questionId]: { ...prev[questionId], ...patch } }));
     autosave.queue(questionId, patch);
@@ -120,7 +133,7 @@ export default function AssessmentPage() {
   if (loadError) return <div className="mx-auto max-w-xl p-8"><Alert>{loadError}</Alert></div>;
   if (!questions || !current) return <Spinner label="Loading assessment…" />;
 
-  const answeredCount = questions.filter((q) => isAnswered(answers[q.id] as Answer)).length;
+  const answeredCount = answered.size;
   const idx = current === REVIEW ? questions.length : questions.findIndex((q) => q.id === current.id);
   const go = (i: number) => navigate(`/assessment/${i >= questions.length ? REVIEW : questions[Math.max(0, i)].id}`);
 
@@ -156,15 +169,13 @@ export default function AssessmentPage() {
               <div className="h-full bg-indigo-500 transition-all" style={{ width: `${(answeredCount / questions.length) * 100}%` }} />
             </div>
           </div>
-          {[...new Set(questions.map((q) => q.section))].map((s) => (
-            <div key={s} className="mb-4">
-              <div className="mb-1 text-xs font-semibold uppercase tracking-wide text-slate-500">
-                {questions.find((q) => q.section === s)!.section_title.replace(/^Section \w+: /, `${s}. `)}
-              </div>
+          {sections.map((s) => (
+            <div key={s.id} className="mb-4">
+              <div className="mb-1 text-xs font-semibold uppercase tracking-wide text-slate-500">{s.label}</div>
               <ul>
-                {questions.filter((q) => q.section === s).map((q) => {
+                {s.items.map((q) => {
                   const active = current !== REVIEW && current.id === q.id;
-                  const done = isAnswered(answers[q.id] as Answer);
+                  const done = answered.has(q.id);
                   return (
                     <li key={q.id}>
                       <Link
@@ -233,14 +244,14 @@ export default function AssessmentPage() {
             onChange={(e) => navigate(`/assessment/${e.target.value}`)}
             aria-label="Go to question"
           >
-            {questions.map((q) => <option key={q.id} value={q.id}>{isAnswered(answers[q.id] as Answer) ? '✓ ' : ''}{q.id} · {q.title}</option>)}
+            {questions.map((q) => <option key={q.id} value={q.id}>{answered.has(q.id) ? '✓ ' : ''}{q.id} · {q.title}</option>)}
             <option value={REVIEW}>Review & submit</option>
           </select>
 
           {current === REVIEW ? (
             <ReviewSubmit
               questions={questions}
-              answers={answers}
+              answered={answered}
               flush={flushAll}
               onSubmitted={(cand) => setCandidate(cand)}
             />
@@ -309,6 +320,7 @@ function SaveIndicator({ status, error }: { status: SaveStatus; error: string | 
 }
 
 function QuestionView({ q, answer, update }: { q: Question; answer: Draft; update: (id: string, patch: AnswerPatch) => void }) {
+  const onRich = (v: RichTextValue) => update(q.id, { rich_text_json: v.json, rich_text_html: v.html, rich_text_plain: v.plain });
   return (
     <article className="mx-auto max-w-5xl space-y-5">
       <header>
@@ -341,7 +353,7 @@ function QuestionView({ q, answer, update }: { q: Question; answer: Draft; updat
             <RichTextEditor
               initialContent={answer.rich_text_json ?? null}
               placeholder="Describe keys, relationships, and your reasoning…"
-              onChange={(v) => update(q.id, { rich_text_json: v.json, rich_text_html: v.html, rich_text_plain: v.plain })}
+              onChange={onRich}
             />
           </section>
         </>
@@ -364,7 +376,7 @@ function QuestionView({ q, answer, update }: { q: Question; answer: Draft; updat
               initialContent={answer.rich_text_json ?? null}
               minHeight={100}
               placeholder="Any assumptions or explanation of your approach…"
-              onChange={(v) => update(q.id, { rich_text_json: v.json, rich_text_html: v.html, rich_text_plain: v.plain })}
+              onChange={onRich}
             />
           </section>
         </>
@@ -376,7 +388,7 @@ function QuestionView({ q, answer, update }: { q: Question; answer: Draft; updat
           <RichTextEditor
             initialContent={answer.rich_text_json ?? null}
             minHeight={340}
-            onChange={(v) => update(q.id, { rich_text_json: v.json, rich_text_html: v.html, rich_text_plain: v.plain })}
+            onChange={onRich}
           />
         </section>
       )}
@@ -384,16 +396,16 @@ function QuestionView({ q, answer, update }: { q: Question; answer: Draft; updat
   );
 }
 
-function ReviewSubmit({ questions, answers, flush, onSubmitted }: {
+function ReviewSubmit({ questions, answered, flush, onSubmitted }: {
   questions: Question[];
-  answers: Record<string, Draft>;
+  answered: Set<string>;
   flush: () => Promise<boolean>;
   onSubmitted: (c: Candidate) => void;
 }) {
   const [confirm, setConfirm] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const unanswered = questions.filter((q) => !isAnswered(answers[q.id] as Answer));
+  const unanswered = questions.filter((q) => !answered.has(q.id));
 
   const submit = async () => {
     setBusy(true);
@@ -431,7 +443,7 @@ function ReviewSubmit({ questions, answers, flush, onSubmitted }: {
           </thead>
           <tbody>
             {questions.map((q) => {
-              const done = isAnswered(answers[q.id] as Answer);
+              const done = answered.has(q.id);
               return (
                 <tr key={q.id} className="border-t border-slate-100">
                   <td className="px-4 py-2"><span className="font-mono text-xs text-slate-500">{q.id}</span> {q.title}</td>

@@ -1,4 +1,5 @@
 import type { Answer, AnswerKey, DiagramScene, Question, RubricHit, RubricItem, Mark } from './types';
+import { round1 } from './format';
 
 // rich_text_plain is deliberately not read: the browser writes it independently of rich_text_json, so through the
 // REST API a candidate could put hidden keywords in it that the reviewer never sees. The text is derived from the
@@ -69,10 +70,14 @@ export function answerSources(answer: AnswerLike, limit = MAX_SCAN_CHARS) {
   return { text, code, diagram, any: [text, code, diagram].join('\n') };
 }
 
+const ANSWERED_PREFIX = 2000;
+
 export function isAnswered(answer: AnswerLike): boolean {
-  // Only emptiness matters here, so look at a short prefix; this runs for every question on each keystroke.
-  const s = answerSources(answer, 2000);
-  return Boolean(s.text.trim() || s.code.trim() || (answer?.diagram_scene?.elements?.length ?? 0) > 0);
+  // Only emptiness matters here, so look at a short prefix, cheapest source first; this runs for every question
+  // whenever the candidate's answers change.
+  if ((answer?.diagram_scene?.elements?.length ?? 0) > 0) return true;
+  if ((answer?.code ?? '').slice(0, ANSWERED_PREFIX).trim()) return true;
+  return Boolean(richTextToPlain(answer?.rich_text_json, ANSWERED_PREFIX).trim());
 }
 
 function safeRegex(pattern: string): RegExp | null {
@@ -100,7 +105,7 @@ export function scoreAnswer(answer: AnswerLike, rubric: RubricItem[], maxScore: 
     return { id: item.id, label: item.label, points: item.points, matched };
   });
   const raw = hits.reduce((sum, h) => sum + (h.matched ? h.points : 0), 0);
-  return { score: Math.min(maxScore, Math.round(raw * 10) / 10), hits };
+  return { score: Math.min(maxScore, round1(raw)), hits };
 }
 
 export type AutoMarkRow = Pick<Mark, 'candidate_id' | 'question_id' | 'auto_score' | 'rubric_hits'>;
@@ -151,5 +156,10 @@ export function sectionTotals(questions: Question[], marks: Record<string, Mark 
   }
   const total = [...bySection.values()].reduce((s, v) => s + v.score, 0);
   const max = [...bySection.values()].reduce((s, v) => s + v.max, 0);
-  return { sections: bySection, total: Math.round(total * 10) / 10, max };
+  return { sections: bySection, total: round1(total), max };
+}
+
+/** Section ids in question order, each once. */
+export function sectionIds(questions: Pick<Question, 'section'>[]): string[] {
+  return [...new Set(questions.map((q) => q.section))];
 }

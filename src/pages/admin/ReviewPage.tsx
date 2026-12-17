@@ -3,7 +3,8 @@ import { Link, useParams } from 'react-router-dom';
 import { saveAs } from 'file-saver';
 import { errorMessage, supabase } from '../../lib/supabase';
 import { useAuth } from '../../lib/auth';
-import { elapsedSeconds, formatDateTime, formatDuration } from '../../lib/format';
+import { elapsedSeconds, formatDateTime, formatDuration, formatScore, sectionLabel } from '../../lib/format';
+import { byQuestionId } from '../../lib/collections';
 import { computeAutoMarks, effectiveScore, richTextToPlain, sectionTotals } from '../../lib/marking';
 import { safePngDataUrl } from '../../lib/markdown';
 import { renderAnswerHtml } from '../../lib/answerHtml';
@@ -48,9 +49,9 @@ export default function ReviewPage() {
     if (err) { setError(await errorMessage(err)); setLoading(false); return; }
 
     const qs = q.data as Question[];
-    const keyMap = Object.fromEntries((k.data as AnswerKey[]).map((x) => [x.question_id, x]));
-    const ansMap = Object.fromEntries((a.data as Answer[]).map((x) => [x.question_id, x]));
-    const storedMarks: Record<string, Mark> = Object.fromEntries((m.data as Mark[]).map((x) => [x.question_id, x]));
+    const keyMap = byQuestionId(k.data as AnswerKey[]);
+    const ansMap = byQuestionId(a.data as Answer[]);
+    const storedMarks = byQuestionId(m.data as Mark[]);
 
     // (Re)compute keyword auto-scores; keep reviewer overrides and comments untouched.
     const { changed, marks: markMap } = computeAutoMarks(candidateId, qs, keyMap, ansMap, storedMarks);
@@ -120,7 +121,7 @@ export default function ReviewPage() {
       const safe = (candidate.full_name || candidate.email).replace(/[^\w.-]+/g, '_');
       saveAs(blob, `WellnessTrack_Assessment_${safe}.docx`);
     } catch (e) {
-      setError(`Export failed: ${e instanceof Error ? e.message : String(e)}`);
+      setError(`Export failed: ${await errorMessage(e)}`);
     }
     setExporting(false);
   };
@@ -164,8 +165,8 @@ export default function ReviewPage() {
                 <ul className="mt-3 space-y-1 text-sm">
                   {[...totals.sections.entries()].map(([s, v]) => (
                     <li key={s} className="flex justify-between gap-4">
-                      <span className="text-slate-600">{v.title.replace(/^Section \w+: /, `${s}. `)}</span>
-                      <span className="font-medium">{Math.round(v.score * 10) / 10} / {v.max}</span>
+                      <span className="text-slate-600">{sectionLabel(s, v.title)}</span>
+                      <span className="font-medium">{formatScore(v.score)} / {v.max}</span>
                     </li>
                   ))}
                 </ul>
@@ -248,7 +249,7 @@ function QuestionReview({ q, answer, snapshot, keyEntry, mark, onSave }: {
         <button className="text-xs text-indigo-700 dark:text-indigo-300 hover:underline" onClick={() => setShowPrompt((s) => !s)}>{showPrompt ? 'Hide question' : 'Show question'}</button>
         <div className="ml-auto text-sm">
           <span className="text-slate-500">Score </span>
-          <span className="text-lg font-bold">{Math.round(effectiveScore(mark) * 10) / 10}</span>
+          <span className="text-lg font-bold">{formatScore(effectiveScore(mark))}</span>
           <span className="text-slate-500"> / {max}</span>
           {overridden && <span className="ml-2 rounded bg-amber-100 px-1.5 py-0.5 text-xs font-medium text-amber-800">adjusted</span>}
         </div>

@@ -6,6 +6,13 @@ updates:
     directory: /
     schedule: { interval: weekly }
     open-pull-requests-limit: 5
+    # Packages released in lockstep must move together, or npm nests a second copy of one of them
+    # (Tiptap pins exact peers on core/pm; @tailwindcss/node pins an exact tailwindcss).
+    groups:
+      tiptap:
+        patterns: ["@tiptap/*"]
+      tailwind:
+        patterns: ["tailwindcss", "@tailwindcss/*"]
   - package-ecosystem: github-actions
     directory: /
     schedule: { interval: weekly }

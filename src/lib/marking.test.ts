@@ -1,6 +1,6 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { computeAutoMarks, extractDiagramText, isAnswered, MAX_SCAN_CHARS, richTextToPlain, scoreAnswer, sectionTotals } from './marking';
+import { computeAutoMarks, extractDiagramText, isAnswered, MAX_SCAN_CHARS, richTextToPlain, scoreAnswer, sectionIds, sectionTotals } from './marking';
 import type { Answer, Mark, Question, RubricItem } from './types';
 
 const rubric: RubricItem[] = [
@@ -116,6 +116,17 @@ describe('untrusted answer content', () => {
     expect(isAnswered(ans({ text: '   ' }))).toBe(false);
     expect(isAnswered({ ...ans({}), rich_text_plain: 'hidden' } as Answer)).toBe(false);
   });
+
+  it('isAnswered counts any one source, and nothing else', () => {
+    expect(isAnswered(undefined)).toBe(false);
+    expect(isAnswered(ans({}))).toBe(false);
+    expect(isAnswered(ans({ code: 'select 1' }))).toBe(true);
+    expect(isAnswered(ans({ code: ' \n\t ' }))).toBe(false);
+    expect(isAnswered(ans({ diagram_scene: { elements: [{ type: 'rectangle' }] } }))).toBe(true);
+    expect(isAnswered(ans({ diagram_scene: { elements: [] } }))).toBe(false);
+    // Only a prefix is read: code that starts with 2000+ blank characters counts as empty, as before.
+    expect(isAnswered(ans({ code: `${' '.repeat(2000)}select 1` }))).toBe(false);
+  });
 });
 
 describe('computeAutoMarks', () => {
@@ -179,4 +190,11 @@ describe.skipIf(!existsSync(KEY))('real answer key', () => {
       expect(r.score / q.max_score).toBeLessThanOrEqual(0.2);
     });
   }
+});
+
+describe('sectionIds', () => {
+  it('lists each section once, in question order', () => {
+    expect(sectionIds([{ section: 'B' }, { section: 'A' }, { section: 'B' }, { section: 'C' }])).toEqual(['B', 'A', 'C']);
+    expect(sectionIds([])).toEqual([]);
+  });
 });
