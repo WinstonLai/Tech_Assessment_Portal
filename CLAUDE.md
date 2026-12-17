@@ -23,7 +23,7 @@ npm run data:zip       # HPB_Interview_Materials CSVs -> private/wellnesstrack_s
 There is no linter configured. `tsconfig.json` excludes `*.test.ts` (they use node APIs), and vitest does not type-check, so test files are not type-checked by any script.
 Tests run in node, except `useActiveTimer.test.ts` and `App.test.ts` (route guards), which opt into jsdom with a `// @vitest-environment jsdom` docblock. `exportDocx.test.ts` unzips the generated `.docx` with `jszip` and asserts on its XML. Importing `docx` under Node 26 (not the pinned 24) prints a harmless `localStorage` ExperimentalWarning from the library.
 
-Deploy: pushing to `main` runs `.github/workflows/deploy.yml` (npm ci → test → build with the `VITE_SUPABASE_*` repo secrets → GitHub Pages). Live URL: https://winstonlai.github.io/Tech_Assessment_Portal/. Supabase project ref: `giqqreoohsuwrxngxdkq`.
+Deploy: pushing to `main` runs `.github/workflows/deploy.yml` (npm ci → test → build with the `VITE_SUPABASE_*` repo secrets → GitHub Pages). Every pull request, Dependabot's included, runs `.github/workflows/ci.yml` (npm ci → typecheck → test → build with placeholder `VITE_SUPABASE_*` values), so a bad change is caught before it reaches `main`. `dependabot.yml` groups `@tiptap/*` and `tailwindcss` + `@tailwindcss/*` so those move together. Live URL: https://winstonlai.github.io/Tech_Assessment_Portal/. Supabase project ref: `giqqreoohsuwrxngxdkq`.
 
 ## Confidentiality: the most important constraint
 
