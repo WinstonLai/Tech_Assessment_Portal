@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import type { Session } from '@supabase/supabase-js';
 import { supabase } from './supabase';
 import type { Candidate } from './types';
@@ -107,8 +107,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     await supabase.auth.signOut();
   }, []);
 
+  // Stable unless something in it changes, so consumers do not all re-render whenever the provider does.
+  const value = useMemo<AuthState>(
+    () => ({ loading, session, role, candidate, setCandidate, refreshCandidate, retryRole, signOut }),
+    [loading, session, role, candidate, refreshCandidate, retryRole, signOut],
+  );
+
   return (
-    <AuthContext.Provider value={{ loading, session, role, candidate, setCandidate, refreshCandidate, retryRole, signOut }}>
+    <AuthContext.Provider value={value}>
       {children}
     </AuthContext.Provider>
   );

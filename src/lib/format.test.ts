@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { accessDays, daysPhrase, elapsedSeconds, formatDateTimeSgt, formatDeadlineSgt, isScheduled } from './format';
+import { accessDays, daysPhrase, elapsedSeconds, formatDateTimeSgt, formatDeadlineSgt, formatScore, isScheduled, round1, sectionLabel } from './format';
 
 describe('Singapore-time formatting', () => {
   // 09:32 UTC = 17:32 SGT, a Thursday
@@ -85,5 +85,20 @@ describe('isScheduled', () => {
 
   it('treats no start time, or an unreadable one, as open', () => {
     for (const v of [null, undefined, '', 'garbage']) expect(isScheduled(v, now)).toBe(false);
+  });
+});
+
+describe('scores and section labels', () => {
+  it('rounds scores to one decimal', () => {
+    expect(round1(7.25)).toBe(7.3);
+    expect(round1(0.1 + 0.2)).toBe(0.3);
+    expect(formatScore(8)).toBe('8');
+    expect(formatScore(7.25)).toBe('7.3');
+    expect(formatScore(0)).toBe('0');
+  });
+
+  it('shortens "Section X: title" to "X. title" and leaves other titles alone', () => {
+    expect(sectionLabel('A', 'Section A: Data Modelling')).toBe('A. Data Modelling');
+    expect(sectionLabel('B', 'Pipelines')).toBe('Pipelines');
   });
 });

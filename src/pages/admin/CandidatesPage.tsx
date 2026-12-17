@@ -1,50 +1,24 @@
-import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { saveAs } from 'file-saver';
 import { errorMessage, supabase } from '../../lib/supabase';
 import { useAuth } from '../../lib/auth';
-import { formatDateTime, formatDateTimeSgt, formatDuration, isExpired, isScheduled, toLocalInput } from '../../lib/format';
+import { formatDateTime, formatDuration, isExpired, isScheduled } from '../../lib/format';
 import { computeAutoMarks, sectionTotals } from '../../lib/marking';
 import { buildSummaryCsv } from '../../lib/summary';
-import { buildInvitationEmail } from '../../lib/invitationEmail';
 import { fetchAllRows } from '../../lib/paginate';
+import { byQuestionId } from '../../lib/collections';
 import { buildSummaryReport } from '../../lib/exportDocx';
-import type { AnswerKey, Candidate, Mark, Question } from '../../lib/types';
-import { Alert, Button, Modal, Spinner, StatusBadge, inputClass } from '../../components/ui';
+import type { Answer, AnswerKey, Candidate, Mark, Question } from '../../lib/types';
+import { Alert, Button, ConfirmModal, Spinner, StatusBadge, inputClass } from '../../components/ui';
 import ActionMenu, { type ActionItem } from '../../components/ActionMenu';
 import AdminHeader from './AdminHeader';
+import {
+  AccessModal, AddCandidateModal, CredentialsModal, DAY_MS, DEFAULT_ACCESS_DAYS, invokeAdmin, type Credentials,
+} from './CandidateModals';
 
-const DEFAULT_ACCESS_DAYS = 3;
-const daysAfter = (baseMs: number, days: number) => toLocalInput(new Date(baseMs + days * 86400_000));
-/** Expiry suggested for a new candidate: counted from the scheduled start if there is one, otherwise from now. */
-const defaultExpiry = (mode: StartMode, start: string) => {
-  const from = mode === 'later' ? Date.parse(start) : NaN;
-  return daysAfter(Number.isNaN(from) ? Date.now() : from, DEFAULT_ACCESS_DAYS);
-};
-/** Tomorrow at 10:00, the admin's time: only a starting point for the picker. */
-const defaultStart = () => {
-  const d = new Date(Date.now() + 86400_000);
-  d.setHours(10, 0, 0, 0);
-  return toLocalInput(d);
-};
-const portalUrl = () => window.location.href.split('#')[0];
-
-interface Credentials {
-  candidate: Candidate;
-  password: string;
-  isNew: boolean;
-  /** A start time was requested but the server did not store it, so the candidate can sign in already. */
-  startNotSaved?: boolean;
-}
-
-type StartMode = 'now' | 'later';
-
-async function invoke(body: Record<string, unknown>) {
-  const { data, error } = await supabase.functions.invoke('admin-candidates', { body });
-  if (error) throw new Error(await errorMessage(error));
-  if (data?.error) throw new Error(data.error);
-  return data;
-}
+/** New expiry when access is extended: DEFAULT_ACCESS_DAYS from now. */
+const defaultExtension = () => new Date(Date.now() + DEFAULT_ACCESS_DAYS * DAY_MS).toISOString();
 
 export default function CandidatesPage() {
   const { session } = useAuth();
@@ -98,10 +72,12 @@ export default function CandidatesPage() {
     return map;
   }, [marks]);
 
-  const scoreOf = (id: string) => {
-    const rec = marksByCandidate.get(id);
-    return rec ? sectionTotals(questions, rec).total : null;
-  };
+  // Totals per marked candidate; absent = not marked. Memoized so typing in the search box does not re-total every row.
+  const scores = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const [id, rec] of marksByCandidate) map.set(id, sectionTotals(questions, rec).total);
+    return map;
+  }, [marksByCandidate, questions]);
 
   const maxTotal = useMemo(() => questions.reduce((n, q) => n + Number(q.max_score), 0), [questions]);
 
@@ -116,7 +92,7 @@ export default function CandidatesPage() {
       setScoring('Loading answer key…');
       const { data: keyRows, error: keyErr } = await supabase.from('answer_key').select('question_id,rubric');
       if (keyErr) throw keyErr;
-      const keys = Object.fromEntries((keyRows as AnswerKey[]).map((k) => [k.question_id, k]));
+      const keys = byQuestionId(keyRows as AnswerKey[]);
       let updated = 0;
       const failed: string[] = [];
       for (const [i, c] of targets.entries()) {
@@ -127,8 +103,8 @@ export default function CandidatesPage() {
           supabase.from('marks').select('*').eq('candidate_id', c.id),
         ]);
         if (a.error || m.error) { failed.push(c.email); continue; }
-        const answers = Object.fromEntries((a.data ?? []).map((x) => [x.question_id as string, x]));
-        const stored = Object.fromEntries(((m.data ?? []) as Mark[]).map((x) => [x.question_id, x]));
+        const answers = byQuestionId(a.data as Pick<Answer, 'question_id' | 'rich_text_json' | 'code' | 'diagram_scene'>[] | null);
+        const stored = byQuestionId(m.data as Mark[] | null);
         const { changed } = computeAutoMarks(c.id, questions, keys, answers, stored);
         if (!changed.length) continue;
         const { error: upErr } = await supabase.from('marks').upsert(changed, { onConflict: 'candidate_id,question_id' });
@@ -146,13 +122,13 @@ export default function CandidatesPage() {
   const act = async (c: Candidate, fn: () => Promise<void>) => {
     setBusyId(c.id);
     setError(null);
-    try { await fn(); } catch (e) { setError(e instanceof Error ? e.message : String(e)); }
+    try { await fn(); } catch (e) { setError(await errorMessage(e)); }
     setBusyId(null);
   };
 
   const resetPassword = (c: Candidate) => act(c, async () => {
-    const extend = isExpired(c.access_expires_at) ? new Date(Date.now() + DEFAULT_ACCESS_DAYS * 86400_000).toISOString() : undefined;
-    const data = await invoke({ action: 'reset_password', candidate_id: c.id, access_expires_at: extend });
+    const extend = isExpired(c.access_expires_at) ? defaultExtension() : undefined;
+    const data = await invokeAdmin({ action: 'reset_password', candidate_id: c.id, access_expires_at: extend });
     setCreds({ candidate: data.candidate, password: data.password, isNew: false });
     await load();
   });
@@ -165,7 +141,7 @@ export default function CandidatesPage() {
 
   const reopen = (c: Candidate, extend: boolean) => act(c, async () => {
     const patch: Record<string, unknown> = { status: 'in_progress', submitted_at: null };
-    if (extend) patch.access_expires_at = new Date(Date.now() + DEFAULT_ACCESS_DAYS * 86400_000).toISOString();
+    if (extend) patch.access_expires_at = defaultExtension();
     const { error } = await supabase.from('candidates').update(patch).eq('id', c.id);
     if (error) throw error;
     await load();
@@ -193,8 +169,10 @@ export default function CandidatesPage() {
     { label: 'Delete', danger: true, onSelect: () => setConfirmDelete(c) },
   ];
 
-  const visible = (candidates ?? []).filter((c) =>
-    !filter || `${c.full_name ?? ''} ${c.email}`.toLowerCase().includes(filter.toLowerCase()));
+  const visible = useMemo(() => {
+    const needle = filter.toLowerCase();
+    return (candidates ?? []).filter((c) => !needle || `${c.full_name ?? ''} ${c.email}`.toLowerCase().includes(needle));
+  }, [candidates, filter]);
 
   return (
     <div className="min-h-screen">
@@ -241,7 +219,7 @@ export default function CandidatesPage() {
                 {visible.map((c) => {
                   const expired = isExpired(c.access_expires_at);
                   const scheduled = isScheduled(c.access_starts_at);
-                  const score = scoreOf(c.id);
+                  const score = scores.get(c.id) ?? null;
                   const busy = busyId === c.id;
                   return (
                     <tr key={c.id} className="border-t border-slate-100 align-top">
@@ -298,48 +276,37 @@ export default function CandidatesPage() {
       />
       <CredentialsModal creds={creds} onClose={() => setCreds(null)} />
       <AccessModal candidate={editAccess} onClose={() => setEditAccess(null)} onSaved={async () => { setEditAccess(null); await load(); }} />
-      <Modal
+      <ConfirmModal
         open={!!confirmDisable}
         title="Disable this candidate?"
+        confirmLabel="Disable"
+        variant="danger"
         onClose={() => setConfirmDisable(null)}
-        footer={
-          <>
-            <Button variant="secondary" onClick={() => setConfirmDisable(null)}>Cancel</Button>
-            <Button variant="danger" onClick={() => { const c = confirmDisable!; setConfirmDisable(null); void toggleActive(c); }}>Disable</Button>
-          </>
-        }
+        onConfirm={() => void toggleActive(confirmDisable!)}
       >
         <p className="text-sm text-slate-600">
           <strong>{confirmDisable?.email}</strong> loses access straight away, even if they are signed in and working on the
           assessment. Their answers are kept, and you can enable them again.
         </p>
-      </Modal>
-      <Modal
+      </ConfirmModal>
+      <ConfirmModal
         open={!!confirmReset}
         title="Issue a new password?"
+        confirmLabel="Issue new password"
         onClose={() => setConfirmReset(null)}
-        footer={
-          <>
-            <Button variant="secondary" onClick={() => setConfirmReset(null)}>Cancel</Button>
-            <Button onClick={() => { const c = confirmReset!; setConfirmReset(null); void resetPassword(c); }}>Issue new password</Button>
-          </>
-        }
+        onConfirm={() => void resetPassword(confirmReset!)}
       >
         <p className="text-sm text-slate-600">
           The current password for <strong>{confirmReset?.email}</strong> stops working for new sign-ins straight away, so they
           cannot sign back in until you send them the new one. A candidate who is already signed in is not affected.
         </p>
-      </Modal>
-      <Modal
+      </ConfirmModal>
+      <ConfirmModal
         open={!!confirmReopen}
         title="Reopen this submission?"
+        confirmLabel="Reopen"
         onClose={() => setConfirmReopen(null)}
-        footer={
-          <>
-            <Button variant="secondary" onClick={() => setConfirmReopen(null)}>Cancel</Button>
-            <Button onClick={() => { const c = confirmReopen!; setConfirmReopen(null); void reopen(c, extendOnReopen && isExpired(c.access_expires_at)); }}>Reopen</Button>
-          </>
-        }
+        onConfirm={() => void reopen(confirmReopen!, extendOnReopen && isExpired(confirmReopen!.access_expires_at))}
       >
         <div className="space-y-3 text-sm text-slate-600">
           <p>
@@ -356,266 +323,22 @@ export default function CandidatesPage() {
             <p className="text-amber-800 dark:text-amber-300">This candidate is currently disabled. Choose “Enable” from their ⋯ menu as well, or they still cannot sign in.</p>
           )}
         </div>
-      </Modal>
-      <Modal
+      </ConfirmModal>
+      <ConfirmModal
         open={!!confirmDelete}
         title="Delete candidate?"
+        confirmLabel="Delete permanently"
+        variant="danger"
         onClose={() => setConfirmDelete(null)}
-        footer={
-          <>
-            <Button variant="secondary" onClick={() => setConfirmDelete(null)}>Cancel</Button>
-            <Button variant="danger" onClick={() => {
-              const c = confirmDelete!;
-              setConfirmDelete(null);
-              void act(c, async () => { await invoke({ action: 'delete', candidate_id: c.id }); await load(); });
-            }}>Delete permanently</Button>
-          </>
-        }
+        onConfirm={() => {
+          const c = confirmDelete!;
+          void act(c, async () => { await invokeAdmin({ action: 'delete', candidate_id: c.id }); await load(); });
+        }}
       >
         <p className="text-sm text-slate-600">
           This permanently deletes <strong>{confirmDelete?.email}</strong>, their answers and marks. Export their report first if you need it.
         </p>
-      </Modal>
+      </ConfirmModal>
     </div>
-  );
-}
-
-function AddCandidateModal({ open, onClose, onCreated }: { open: boolean; onClose: () => void; onCreated: (c: Credentials) => void }) {
-  const [email, setEmail] = useState('');
-  const [name, setName] = useState('');
-  const [mode, setMode] = useState<StartMode>('now');
-  const [start, setStart] = useState(defaultStart);
-  const [expiry, setExpiry] = useState(() => defaultExpiry('now', ''));
-  // Until the admin types an expiry of their own, it follows the start time.
-  const [expiryEdited, setExpiryEdited] = useState(false);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-
-  useEffect(() => {
-    if (!open) return;
-    setEmail(''); setName(''); setMode('now'); setStart(defaultStart()); setExpiry(defaultExpiry('now', ''));
-    setExpiryEdited(false); setError(null);
-    // Wake the Edge Function while the admin types, so "Create" does not pay for a cold start. Best effort only.
-    void supabase.functions.invoke('admin-candidates', { body: { action: 'ping' } }).catch(() => {});
-  }, [open]);
-
-  const changeMode = (m: StartMode) => {
-    setMode(m);
-    if (!expiryEdited) setExpiry(defaultExpiry(m, start));
-  };
-  const changeStart = (v: string) => {
-    setStart(v);
-    if (!expiryEdited) setExpiry(defaultExpiry('later', v));
-  };
-
-  const submit = async (e: FormEvent) => {
-    e.preventDefault();
-    setError(null);
-    if (mode === 'later') {
-      if (!(Date.parse(start) > Date.now())) { setError('The start time must be in the future. Choose “Start now” to open access immediately.'); return; }
-      if (!(Date.parse(expiry) > Date.parse(start))) { setError('Access must expire after the start time.'); return; }
-    }
-    setBusy(true);
-    try {
-      const startsAt = mode === 'later' ? new Date(start).toISOString() : undefined;
-      const data = await invoke({ action: 'create', email, full_name: name, access_starts_at: startsAt, access_expires_at: new Date(expiry).toISOString() });
-      // An Edge Function deployed before scheduling existed ignores the start time without an error.
-      onCreated({ candidate: data.candidate, password: data.password, isNew: true, startNotSaved: !!startsAt && !data.candidate.access_starts_at });
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    }
-    setBusy(false);
-  };
-
-  return (
-    <Modal open={open} title="Add candidate" onClose={onClose}>
-      <form onSubmit={submit} className="space-y-3">
-        <div>
-          <label className="mb-1 block text-sm font-medium" htmlFor="c-email">Email</label>
-          <input id="c-email" type="email" required className={inputClass} value={email} onChange={(e) => setEmail(e.target.value)} />
-        </div>
-        <div>
-          <label className="mb-1 block text-sm font-medium" htmlFor="c-name">Full name</label>
-          <input id="c-name" className={inputClass} value={name} onChange={(e) => setName(e.target.value)} />
-        </div>
-        <StartFields idPrefix="c" mode={mode} onMode={changeMode} value={start} onValue={changeStart} nowLabel="Start now" />
-        <div>
-          <label className="mb-1 block text-sm font-medium" htmlFor="c-exp">Access expires</label>
-          <input id="c-exp" type="datetime-local" required className={inputClass} value={expiry} onChange={(e) => { setExpiry(e.target.value); setExpiryEdited(true); }} />
-        </div>
-        {error && <Alert>{error}</Alert>}
-        <div className="flex justify-end gap-2 pt-2">
-          <Button variant="secondary" onClick={onClose}>Cancel</Button>
-          <Button type="submit" disabled={busy}>{busy ? 'Creating…' : 'Create & generate password'}</Button>
-        </div>
-      </form>
-    </Modal>
-  );
-}
-
-function CredentialsModal({ creds, onClose }: { creds: Credentials | null; onClose: () => void }) {
-  const [copied, setCopied] = useState<string | null>(null);
-  // Built once per issued password: the text depends on the clock, so re-rendering must not change what gets copied.
-  const email = useMemo(() => {
-    if (!creds) return null;
-    const { candidate: c, password, isNew } = creds;
-    return {
-      ...buildInvitationEmail({
-        fullName: c.full_name, email: c.email, password, startsAtIso: c.access_starts_at, expiresAtIso: c.access_expires_at,
-        portalUrl: portalUrl(), isNew,
-      }),
-      expired: isExpired(c.access_expires_at),
-    };
-  }, [creds]);
-  if (!creds || !email) return null;
-  const { candidate: c, password } = creds;
-  const { subject, body, expired } = email;
-
-  const copy = async (text: string, what: string) => {
-    try {
-      await navigator.clipboard.writeText(text);
-      setCopied(what);
-    } catch {
-      setCopied('failed'); // clipboard blocked (permissions / insecure context): the text is selectable on screen
-    }
-    window.setTimeout(() => setCopied(null), 2500);
-  };
-
-  return (
-    <Modal open title={creds.isNew ? 'Candidate created' : 'New password issued'} onClose={onClose} wide dismissible={false}
-      footer={<Button onClick={onClose}>Done</Button>}>
-      <div className="space-y-4">
-        <Alert kind="warning">This password is shown only once. Copy it now — you can always issue a new one later.</Alert>
-        {!c.is_active && (
-          <Alert kind="warning">This candidate is currently <strong>disabled</strong> and cannot sign in. Choose “Enable” from their ⋯ menu before sending these details.</Alert>
-        )}
-        {creds.startNotSaved && (
-          <Alert>
-            The start time was <strong>not saved</strong>: this candidate can sign in right now, and the email below does not
-            mention a start time. Do not send it. Deploy the latest <code>admin-candidates</code> function, set the start with
-            ⋯ → Edit access, then issue a new password.
-          </Alert>
-        )}
-        {expired && (
-          <Alert kind="warning">This candidate’s access has <strong>already expired</strong>, so the dates in the email below are in the past. Set a new expiry on the candidates page, then issue a new password before sending.</Alert>
-        )}
-        {copied === 'failed' && <Alert>Could not access the clipboard. Select the text on screen and copy it manually.</Alert>}
-        <div className="grid grid-cols-[110px_1fr_auto] items-center gap-2 text-sm">
-          <span className="text-slate-500">Email</span><span className="font-mono">{c.email}</span>
-          <Button variant="ghost" className="!py-1 !text-xs" onClick={() => copy(c.email, 'email')}>{copied === 'email' ? 'Copied' : 'Copy'}</Button>
-          <span className="text-slate-500">Password</span><span className="font-mono text-base font-semibold">{password}</span>
-          <Button variant="ghost" className="!py-1 !text-xs" onClick={() => copy(password, 'pw')}>{copied === 'pw' ? 'Copied' : 'Copy'}</Button>
-          {isScheduled(c.access_starts_at) && (
-            <><span className="text-slate-500">Opens</span><span>{formatDateTimeSgt(c.access_starts_at!)}</span><span /></>
-          )}
-          <span className="text-slate-500">Expires</span><span>{formatDateTimeSgt(c.access_expires_at)}</span><span />
-        </div>
-        <div>
-          <div className="mb-1 flex items-center justify-between">
-            <span className="text-sm font-medium">Invitation email: subject</span>
-            <Button variant="secondary" className="!py-1 !text-xs" onClick={() => copy(subject, 'subject')}>{copied === 'subject' ? 'Copied ✓' : 'Copy subject'}</Button>
-          </div>
-          <input readOnly className={`${inputClass} font-mono text-xs`} value={subject} aria-label="Invitation email subject" />
-        </div>
-        <div>
-          <div className="mb-1 flex items-center justify-between">
-            <span className="text-sm font-medium">Invitation email: body</span>
-            <Button variant="secondary" className="!py-1 !text-xs" onClick={() => copy(body, 'body')}>{copied === 'body' ? 'Copied ✓' : 'Copy body'}</Button>
-          </div>
-          <textarea readOnly className={`${inputClass} h-56 font-mono text-xs`} value={body} aria-label="Invitation email body" />
-        </div>
-      </div>
-    </Modal>
-  );
-}
-
-/** "Start now" or a scheduled date and time. */
-function StartFields({ idPrefix, mode, onMode, value, onValue, nowLabel }: {
-  idPrefix: string; mode: StartMode; onMode: (m: StartMode) => void; value: string; onValue: (v: string) => void; nowLabel: string;
-}) {
-  return (
-    <fieldset>
-      <legend className="mb-1 text-sm font-medium">Assessment access</legend>
-      <div className="flex flex-wrap gap-x-5 gap-y-1 text-sm">
-        {([['now', nowLabel], ['later', 'Schedule a start time']] as const).map(([m, label]) => (
-          <label key={m} className="flex items-center gap-2">
-            <input type="radio" name={`${idPrefix}-mode`} checked={mode === m} onChange={() => onMode(m)} />
-            {label}
-          </label>
-        ))}
-      </div>
-      {mode === 'later' && (
-        <div className="mt-2">
-          <label className="mb-1 block text-sm font-medium" htmlFor={`${idPrefix}-start`}>Starts at</label>
-          <input id={`${idPrefix}-start`} type="datetime-local" required className={inputClass} value={value} onChange={(e) => onValue(e.target.value)} />
-          <p className="mt-1 text-xs text-slate-500">In your computer’s time zone. The candidate cannot see the questions or data before this.</p>
-        </div>
-      )}
-    </fieldset>
-  );
-}
-
-function AccessModal({ candidate, onClose, onSaved }: { candidate: Candidate | null; onClose: () => void; onSaved: () => void }) {
-  const [mode, setMode] = useState<StartMode>('now');
-  const [start, setStart] = useState('');
-  const [value, setValue] = useState('');
-  const [error, setError] = useState<string | null>(null);
-  useEffect(() => {
-    if (!candidate) return;
-    const scheduled = isScheduled(candidate.access_starts_at);
-    setMode(scheduled ? 'later' : 'now');
-    setStart(scheduled ? toLocalInput(candidate.access_starts_at!) : defaultStart());
-    setValue(toLocalInput(candidate.access_expires_at));
-    setError(null);
-  }, [candidate]);
-  if (!candidate) return null;
-
-  const save = async () => {
-    const expires = new Date(value);
-    if (!value || Number.isNaN(expires.getTime())) { setError('Enter a valid expiry date and time.'); return; }
-    const current = candidate.access_starts_at ?? null;
-    // undefined = leave the stored start alone, so editing only the expiry never rewrites it.
-    let startsAt: string | null | undefined;
-    if (mode === 'later') {
-      const unchanged = current !== null && start === toLocalInput(current);
-      const from = unchanged ? Date.parse(current) : Date.parse(start);
-      if (!unchanged && !(from > Date.now())) { setError('The start time must be in the future.'); return; }
-      if (!(expires.getTime() > from)) { setError('Access must expire after the start time.'); return; }
-      if (!unchanged) startsAt = new Date(from).toISOString();
-    } else if (current !== null && (isScheduled(current) || Date.parse(current) >= expires.getTime())) {
-      // Opening a scheduled candidate now, or ending access before an old start (which the database rejects).
-      startsAt = null;
-    }
-    const { error } = await supabase.from('candidates')
-      .update({ access_expires_at: expires.toISOString(), ...(startsAt === undefined ? {} : { access_starts_at: startsAt }) })
-      .eq('id', candidate.id);
-    if (error) setError(await errorMessage(error));
-    else onSaved();
-  };
-
-  const from = mode === 'later' ? Date.parse(start) : NaN;
-  return (
-    <Modal open title={`Edit access — ${candidate.email}`} onClose={onClose}
-      footer={<><Button variant="secondary" onClick={onClose}>Cancel</Button><Button onClick={save}>Save</Button></>}>
-      <div className="space-y-3">
-        <StartFields idPrefix="a" mode={mode} onMode={setMode} value={start} onValue={setStart} nowLabel="Open now" />
-        {mode === 'later' && candidate.status !== 'not_started' && (
-          <Alert kind="warning">This candidate has already started. A later start time locks them out until then.</Alert>
-        )}
-        <div>
-          <label className="mb-1 block text-sm font-medium" htmlFor="exp">Access expires</label>
-          <input id="exp" type="datetime-local" className={inputClass} value={value} onChange={(e) => setValue(e.target.value)} />
-          <div className="mt-2 flex flex-wrap gap-2">
-            {[1, 3, 7].map((d) => (
-              <Button key={d} variant="ghost" className="!px-2 !py-1 !text-xs" onClick={() => setValue(daysAfter(Number.isNaN(from) ? Date.now() : from, d))}>
-                +{d} day{d > 1 ? 's' : ''} {mode === 'later' ? 'after start' : 'from now'}
-              </Button>
-            ))}
-          </div>
-        </div>
-        <p className="text-xs text-slate-500">An invitation you have already sent keeps its old dates, so tell the candidate about any change.</p>
-        {error && <Alert>{error}</Alert>}
-      </div>
-    </Modal>
   );
 }

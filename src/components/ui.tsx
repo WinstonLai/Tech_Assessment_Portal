@@ -1,12 +1,14 @@
-import { useEffect, useRef, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, type ReactNode } from 'react';
 import { renderMarkdown } from '../lib/markdown';
 import { useTheme } from '../lib/theme';
 
 export function Markdown({ md, className = '' }: { md: string; className?: string }) {
+  // Parsing and sanitising are not free, and the candidate's page re-renders on every keystroke.
+  const html = useMemo(() => renderMarkdown(md), [md]);
   return (
     <div
       className={`prose prose-slate max-w-none prose-code:before:content-none prose-code:after:content-none prose-code:rounded prose-code:bg-slate-100 prose-code:px-1 prose-code:py-0.5 prose-code:font-normal prose-pre:bg-slate-900 ${className}`}
-      dangerouslySetInnerHTML={{ __html: renderMarkdown(md) }}
+      dangerouslySetInnerHTML={{ __html: html }}
     />
   );
 }
@@ -89,6 +91,28 @@ export function Modal({ open, title, onClose, children, footer, wide, dismissibl
         {footer && <div className="flex shrink-0 justify-end gap-2 rounded-b-xl border-t border-slate-200 bg-slate-50 px-5 py-3">{footer}</div>}
       </div>
     </div>
+  );
+}
+
+/** A yes/no dialog. Cancel and the confirm button both close it; `onConfirm` runs after it has closed. */
+export function ConfirmModal({ open, title, confirmLabel, variant = 'primary', onConfirm, onClose, children }: {
+  open: boolean; title: string; confirmLabel: string; variant?: 'primary' | 'danger';
+  onConfirm: () => void; onClose: () => void; children: ReactNode;
+}) {
+  return (
+    <Modal
+      open={open}
+      title={title}
+      onClose={onClose}
+      footer={
+        <>
+          <Button variant="secondary" onClick={onClose}>Cancel</Button>
+          <Button variant={variant} onClick={() => { onClose(); onConfirm(); }}>{confirmLabel}</Button>
+        </>
+      }
+    >
+      {children}
+    </Modal>
   );
 }
 
