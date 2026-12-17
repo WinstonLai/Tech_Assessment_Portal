@@ -1,12 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import {
-  Excalidraw,
-  CaptureUpdateAction,
-  convertToExcalidrawElements,
-  exportToBlob,
-  getSceneVersion,
-} from '@excalidraw/excalidraw';
-import type { ExcalidrawImperativeAPI, BinaryFiles } from '@excalidraw/excalidraw/types';
+import { Excalidraw, exportToBlob, getSceneVersion } from '@excalidraw/excalidraw';
+import type { AppState, ExcalidrawImperativeAPI, BinaryFiles } from '@excalidraw/excalidraw/types';
 import type { ExcalidrawElement } from '@excalidraw/excalidraw/element/types';
 import '@excalidraw/excalidraw/index.css';
 import type { DiagramScene } from '../lib/types';
@@ -14,6 +8,8 @@ import { registerDiagramFlush, trackDiagramSave } from '../lib/diagramFlush';
 import { useTheme } from '../lib/theme';
 import { reviewElements, safeFiles } from '../lib/diagramScene';
 import { configureExcalidrawAssets } from '../lib/excalidrawAssets';
+import { selectedTables, type ElementLike } from '../lib/erd';
+import ErdToolbar, { NO_SELECTION, type ErdSelection } from './ErdToolbar';
 
 configureExcalidrawAssets();
 
@@ -25,8 +21,6 @@ interface Props {
 }
 
 const SAVE_DEBOUNCE_MS = 1500;
-
-const TABLE_TEMPLATE = 'table_name\n────────────────\nPK  id\nFK  other_id\n    column_name';
 
 function blobToDataUrl(blob: Blob): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -41,6 +35,7 @@ export default function DiagramEditor({ initialScene, onChange, readOnly = false
   const { theme } = useTheme();
   const [api, setApi] = useState<ExcalidrawImperativeAPI | null>(null);
   const [fullscreen, setFullscreen] = useState(false);
+  const [selection, setSelection] = useState<ErdSelection>(NO_SELECTION);
   const lastVersion = useRef<number | null>(null);
   const timer = useRef<number | undefined>(undefined);
   const onChangeRef = useRef(onChange);
@@ -98,9 +93,15 @@ export default function DiagramEditor({ initialScene, onChange, readOnly = false
     };
   }, [flushPending, readOnly]);
 
-  const handleChange = (elements: readonly ExcalidrawElement[], _appState: unknown, files: BinaryFiles) => {
+  const handleChange = (elements: readonly ExcalidrawElement[], appState: AppState, files: BinaryFiles) => {
     if (readOnly) return;
     latest.current = { elements, files };
+    // What the ERD toolbar needs to know to enable its buttons. Primitive fields, so most calls bail out of the re-render.
+    const ids = Object.keys(appState.selectedElementIds);
+    const tables = ids.length ? selectedTables(elements as unknown as ElementLike[], ids).length : 0;
+    const arrows = ids.length ? elements.filter((el) => el.type === 'arrow' && !el.isDeleted && appState.selectedElementIds[el.id]).length : 0;
+    const grid = !!appState.gridModeEnabled;
+    setSelection((prev) => (prev.tables === tables && prev.arrows === arrows && prev.grid === grid ? prev : { tables, arrows, grid }));
     const version = getSceneVersion(elements);
     if (lastVersion.current === null) {
       lastVersion.current = version; // initial render
@@ -115,31 +116,6 @@ export default function DiagramEditor({ initialScene, onChange, readOnly = false
     }, SAVE_DEBOUNCE_MS);
   };
 
-  const insertTable = () => {
-    if (!api) return;
-    const st = api.getAppState();
-    const zoom = st.zoom.value;
-    const offset = (api.getSceneElements().length % 5) * 30;
-    const x = -st.scrollX + st.width / 2 / zoom - 130 + offset;
-    const y = -st.scrollY + st.height / 2 / zoom - 80 + offset;
-    const els = convertToExcalidrawElements([
-      {
-        type: 'rectangle',
-        x,
-        y,
-        width: 260,
-        height: 160,
-        strokeColor: '#1e1e1e',
-        backgroundColor: '#e7f5ff',
-        fillStyle: 'solid',
-        roundness: null,
-        label: { text: TABLE_TEMPLATE, textAlign: 'left', verticalAlign: 'top', fontSize: 16 },
-      },
-    ]);
-    api.updateScene({ elements: [...api.getSceneElements(), ...els], captureUpdate: CaptureUpdateAction.IMMEDIATELY });
-    api.setActiveTool({ type: 'selection' });
-  };
-
   return (
     <div
       className={
@@ -149,17 +125,8 @@ export default function DiagramEditor({ initialScene, onChange, readOnly = false
       }
     >
       {!readOnly && (
-        <div className="flex flex-wrap items-center gap-2 border-b border-slate-200 bg-slate-50 px-3 py-1.5">
-          <button
-            type="button"
-            onClick={insertTable}
-            className="rounded bg-indigo-600 px-2.5 py-1 text-xs font-semibold text-white hover:bg-indigo-700"
-          >
-            + Insert table
-          </button>
-          <span className="text-xs text-slate-500">
-            Double-click a box to edit its text · use the arrow tool (A) to connect tables · label relationships e.g. “1 : N”
-          </span>
+        <div className="relative flex flex-wrap items-center gap-2 border-b border-slate-200 bg-slate-50 px-3 py-1.5">
+          <ErdToolbar api={api} selection={selection} />
           <button
             type="button"
             onClick={() => setFullscreen((f) => !f)}
@@ -177,7 +144,14 @@ export default function DiagramEditor({ initialScene, onChange, readOnly = false
             // A read-only view is the reviewer's: strip element links so a candidate-planted hyperlink cannot be clicked.
             elements: (readOnly ? reviewElements(initialScene) : (initialScene?.elements ?? [])) as never,
             files: safeFiles(initialScene?.files),
-            appState: { viewBackgroundColor: '#ffffff', currentItemFontFamily: 2 as never },
+            appState: {
+              viewBackgroundColor: '#ffffff',
+              currentItemFontFamily: 2 as never,
+              // Defaults for shapes drawn by hand, so they match the tables: square corners, clean lines, right-angle connectors.
+              currentItemRoundness: 'sharp',
+              currentItemRoughness: 0,
+              currentItemArrowType: 'elbow',
+            },
             scrollToContent: true,
           }}
           onChange={handleChange}
